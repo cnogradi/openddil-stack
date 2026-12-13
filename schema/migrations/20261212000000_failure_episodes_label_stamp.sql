@@ -31,8 +31,8 @@
 --   not is stored with label NULL and label_key 'refused:<reason>', and the
 --   reason is counted in label_refusal under table_name 'failure_episodes'.
 --   A row with no body: keyed from the two nation columns when this tier
---   holds a policy row (lk1), left NULL/NULL when it holds none, and refused
---   as label_body_absent under a declaration with more than one dimension.
+--   holds a policy row (lk1) and left NULL/NULL when it holds none. Since
+--   20261203000000 it is never refused as label_body_absent.
 --   The trigger never raises, so a refusal does not stop the episode row.
 --   The trigger also runs for an INSERT that then meets ON CONFLICT DO
 --   NOTHING: a replayed episode registers its key again (no change) and a

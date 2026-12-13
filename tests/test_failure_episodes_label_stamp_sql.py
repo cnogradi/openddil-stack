@@ -368,15 +368,21 @@ def test_an_episode_with_no_body_is_keyed_from_its_columns_when_a_policy_is_held
 
 
 @requires_pg
-def test_an_episode_with_no_body_is_refused_under_a_two_dimension_policy():
+def test_an_episode_with_no_body_is_keyed_from_its_columns_under_a_two_dimension_policy():
+    # Since 20261203000000 the trigger reads no declaration for a row with no
+    # body: it is keyed from the two nation columns and never refused as
+    # label_body_absent, whatever the policy declares.
     rows = _run("\n".join([
         _policy(POLICY_2, TWO_DIM_P2),
         _ins("e1", "ATL", ["BDR"]),
         _rows("row"), _registry("reg"), _refusals("ref"),
+        _tag("want", "label_key_of('ATL', ARRAY['BDR']::text[]) ||| label_body_of('ATL', ARRAY['BDR']::text[])"),
     ]))
-    assert _stored(rows["row"]) == {"e1": ("refused:label_body_absent", None)}
-    assert "reg" not in rows
-    assert rows["ref"] == [[TABLE, "label_body_absent", "", "1"]]
+    want_key, want_body = rows["want"][0][0], json.loads(rows["want"][0][1])
+    assert want_key.startswith("lk1:")
+    assert _stored(rows["row"]) == {"e1": (want_key, want_body)}
+    assert [(r[0], json.loads(r[1])) for r in rows["reg"]] == [(want_key, want_body)]
+    assert "ref" not in rows
 
 
 @requires_pg
