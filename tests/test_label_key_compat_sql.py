@@ -645,6 +645,7 @@ def test_failure_episodes_written_with_no_policy_are_keyed_by_the_backfill_as_th
         "SELECT 'inv', id, label_key, label::text FROM inventory_items ORDER BY id;",
         _tag("registry_after_trigger", "(SELECT count(*) FROM label_registry)"),
         _tag("count_sql", "(%s)" % mod.count_sql("failure_episodes")),
+        _tag("refusals", "(SELECT count(*) FROM label_refusal WHERE table_name = 'failure_episodes')"),
         "ROLLBACK;", "",
     ])
     proc = _run_psql(script)
@@ -695,3 +696,5 @@ def test_failure_episodes_written_with_no_policy_are_keyed_by_the_backfill_as_th
     assert got["registry_after_trigger"] == [["3"]]
     # What is left for --count: the one row that cannot be keyed.
     assert got["count_sql"] == [["1"]]
+    # The backfill's write passed through the trigger and nothing was refused.
+    assert got["refusals"] == [["0"]]
