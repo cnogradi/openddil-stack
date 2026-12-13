@@ -310,7 +310,9 @@ def test_chain_applies_on_empty_database_and_creates_the_catalog_objects():
             " ||| (SELECT count(*) FROM pg_trigger WHERE tgrelid=('public.'||%s)::regclass AND tgname=%s "
             "AND NOT tgisinternal AND tgtype = 23 AND tgfoid = 'public.label_key_stamp()'::regprocedure)"
             % (_lit(t), _lit(t), _lit(t), t, _lit(t), _lit(TRIGGER))))
-    parts.append(_tag("triggers_total", "(SELECT count(*) FROM pg_trigger WHERE tgname=%s AND NOT tgisinternal)" % _lit(TRIGGER)))
+    # failure_episodes gets the same trigger later (20261212000000); it is not one of this migration's 17.
+    parts.append(_tag("triggers_total", "(SELECT count(*) FROM pg_trigger WHERE tgname=%s AND NOT tgisinternal "
+                      "AND tgrelid <> 'public.failure_episodes'::regclass)" % _lit(TRIGGER)))
     parts.append(_tag("registry_cols", "(SELECT string_agg(column_name||':'||data_type||':'||is_nullable, ',' ORDER BY ordinal_position) "
                       "FROM information_schema.columns WHERE table_schema='public' AND table_name='label_registry')"))
     parts.append(_tag("policy_cols", "(SELECT string_agg(column_name||':'||data_type||':'||is_nullable, ',' ORDER BY ordinal_position) "

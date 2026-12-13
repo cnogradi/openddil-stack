@@ -2744,8 +2744,10 @@ table "failure_episodes" {
     null = false
   }
 
-  # lk1 label key and body (DESIGN-2026-11-06 section 1.2), compiled at write by
-  # the projector with openddil_labels. Both NULL when there is no key.
+  # Label key and body. Verified, or compiled from the two nation columns when
+  # the writer sends none, by the trg_label_key_stamp trigger (migration
+  # 20261212000000) at every insert and update. Both NULL when this tier holds
+  # no policy; a refused label is label_key 'refused:<reason>' with label NULL.
   column "label_key" {
     type = text
     null = true
@@ -2793,11 +2795,11 @@ table "failure_episodes" {
   }
 
   check "failure_episodes_label_key_form" {
-    expr = "label_key IS NULL OR label_key ~ '^lk1:[0-9a-f]{64}$'"
+    expr = "label_key IS NULL OR label_key ~ '^lk[12]:[0-9a-f]{64}$' OR label_key ~ '^refused:[a-z0-9_]+$'"
   }
 
   check "failure_episodes_label_pair" {
-    expr = "(label_key IS NULL) = (label IS NULL)"
+    expr = "(label_key IS NULL AND label IS NULL) OR (label_key ~ '^refused:' AND label IS NULL) OR (label_key ~ '^lk[12]:' AND label IS NOT NULL)"
   }
 }
 
