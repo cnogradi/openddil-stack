@@ -21,10 +21,13 @@ SOURCES (each can label a record; only the first two can state a dimension)
                                  logistics or spares records is
                                  dims_not_carried with the flag.
     file assets row, file default   /ontology/releasability.yaml in the pods that
-                                 mount it. cannot_state.
+                                 mount it. cannot_state; a row is covered_by_declaration
+                                 for a dimension its asset's own declaration states.
     sidecar rule or override     DIS_NATION_RULES in the ingest Deployment. An
                                  exempt override is not listed. cannot_state.
-    logistics sim defaults       edge defaults, site nation and sites. cannot_state.
+    logistics sim defaults       edge defaults, site nation and sites. cannot_state; a
+                                 site row labels only spares records, so with
+                                 parts_availability accepted it is dims_not_carried_accepted.
 The four legacy sources are read as migrate_site_declarations.py plan reads
 them (openddil-contracts scripts/migrate_site_declarations.py at fb8777a,
 branch lib/openddil-labels-policy): an env var that is not inline is refused.
@@ -38,6 +41,9 @@ VERDICTS, one line per declaration and dimension that is not stated:
     out_of_vocabulary  a value the policy does not list.
     malformed          the wrong shape for the dimension's type.
     cannot_state       the source has no way to state a dimension.
+    covered_by_declaration
+                       a file assets row whose asset_declaration (same id) states
+                       the dimension. Still listed; not an open gap.
     undeclared_key     dims holds a key the policy does not declare.
     dims_not_carried   a site declaration that covers only logistics or spares
                        records, which carry no dimension: nation alone decides
@@ -149,8 +155,9 @@ STATED, NO_VALUE, OUT_OF_VOCAB = "stated", "no_value", "out_of_vocabulary"
 MALFORMED, CANNOT_STATE, UNDECLARED = "malformed", "cannot_state", "undeclared_key"
 NOT_CARRIED = "dims_not_carried"
 NOT_CARRIED_ACCEPTED = "dims_not_carried_accepted"
+COVERED = "covered_by_declaration"
 VERDICTS = (STATED, NO_VALUE, OUT_OF_VOCAB, MALFORMED, CANNOT_STATE, UNDECLARED, NOT_CARRIED,
-            NOT_CARRIED_ACCEPTED)
+            NOT_CARRIED_ACCEPTED, COVERED)
 RECORDS = frozenset({"entity", "logistics", "spares"})  # site_declaration.records
 # Which tables a site declaration's record types reach. This is the census's own
 # mapping (lane 03, 4 December) and is not yet in a design.
@@ -639,7 +646,7 @@ def sim_declarations(sim: dict, edges: list[str]) -> tuple[list[dict], int]:
     unused = len(set(sim["edge_defaults"]) - set(edges))
     for site, nation in sorted(sim["sites"].items()):
         if nation:
-            out.append(_legacy("sim_defaults", f"site:{site}"))
+            out.append({**_legacy("sim_defaults", f"site:{site}"), "reaches": RECORD_TABLES["spares"]})
     return out, unused
 
 
@@ -811,9 +818,14 @@ def load_region_section(path: str) -> frozenset:
 def judge(decls: list[dict], policy, site_dims_read: bool, accepted: frozenset | None = None) -> list[dict]:
     """One judgment per declaration and dimension (plus one per undeclared key).
     With an accepted list, a dims_not_carried whose declaration reaches only
-    listed tables is dims_not_carried_accepted."""
+    listed tables is dims_not_carried_accepted. A declaration that cannot state
+    and has "reaches" (a sim site row) is the same when all its tables are listed.
+    A file assets row is covered_by_declaration, per dimension, when the
+    asset_declaration with the same id states it."""
     dims_list = checked_dimensions(policy)
     out = []
+    stated_by = {d["id"]: {x.name for x in dims_list if judge_dimension(x, d["dims"]) == STATED}
+                 for d in decls if d["source"] == "asset_declaration"}
     for d in decls:
         can = d["can_state"]
         if can is None:
@@ -828,9 +840,19 @@ def judge(decls: list[dict], policy, site_dims_read: bool, accepted: frozenset |
             reached = {t for r in d["records"] for t in RECORD_TABLES.get(r, ())}
             if reached and reached <= accepted:
                 nc = NOT_CARRIED_ACCEPTED
+        reaches = d.get("reaches") or ()
+        reach_ok = (not can and accepted is not None and bool(reaches)
+                    and all(t in accepted for t in reaches))
         base = {"source": d["source"], "id": d["id"], "owner": d["owner"], "date": d["date"]}
         for dim in dims_list:
-            v = nc if not_carried else judge_dimension(dim, d["dims"]) if can else CANNOT_STATE
+            if not_carried:
+                v = nc
+            elif can:
+                v = judge_dimension(dim, d["dims"])
+            elif d["source"] == "file_assets_row" and dim.name in stated_by.get(d["id"], ()):
+                v = COVERED
+            else:
+                v = NOT_CARRIED_ACCEPTED if reach_ok else CANNOT_STATE
             out.append({**base, "dimension": dim.name, "verdict": v})
         if can:
             for k in undeclared_keys(policy, d["dims"]):
@@ -993,7 +1015,7 @@ def run_census(kube: ReadKube, policy, sha: str, site_dims_read: bool, out=None,
         out.write(f"summary\tno_body\t{t}\t{v['state']}\trows={dash(v['rows'])}\t"
                   f"no_body={dash(v['no_body'])}\tbody_under_store_id={dash(v['body_under_store_id'])}\n")
     out.write(f"summary\tno_body\tlabel_policy\t{no_body['label_policy']}\n")
-    open_gaps = [j for j in result["not_stated"] if j["verdict"] != NOT_CARRIED_ACCEPTED]
+    open_gaps = [j for j in result["not_stated"] if j["verdict"] not in (NOT_CARRIED_ACCEPTED, COVERED)]
     return result, (EXIT_SOME if open_gaps else EXIT_OK)
 
 

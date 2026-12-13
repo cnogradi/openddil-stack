@@ -272,6 +272,80 @@ def test_every_source_is_listed_under_its_own_id_when_none_states_the_dimension(
     assert r["not_stated"] and len(r["not_stated"]) == 8
 
 
+# --- a file assets row covered by the asset's own declaration; sim site rows ----
+
+FILE_ROW_ONLY = {"/ontology/releasability.yaml": json.dumps({"assets": FILE_DOC["assets"]})}
+HOLDER = "data_rights_holder"
+
+
+def _file_row_run(tmp_path, pol, capsys, rows):
+    fake = Fake(rows, [MAPPER_DEP], files=FILE_ROW_ONLY)
+    code, out, so, _ = go(tmp_path, pol, fake, capsys=capsys)
+    return code, out, listed(so)
+
+
+def test_a_file_row_is_covered_when_its_asset_declaration_states_the_dimension(tmp_path, pol, capsys):
+    code, out, got = _file_row_run(tmp_path, pol, capsys, [asset(URN_FILE, {HOLDER: ["H1"]})])
+    assert got == [("file_assets_row", URN_FILE, HOLDER, "covered_by_declaration")]
+    assert code == 0
+    r = result_json(out)
+    assert r["counts_by_verdict"] == {"covered_by_declaration": 1, "stated": 1}
+    assert r["sources"]["file_assets_row"]["verdicts"] == {"covered_by_declaration": 1}
+    assert [j["verdict"] for j in r["not_stated"]] == ["covered_by_declaration"]  # listed, never hidden
+
+
+def test_a_declaration_with_no_value_does_not_cover_the_file_row(tmp_path, pol, capsys):
+    code, _, got = _file_row_run(tmp_path, pol, capsys, [asset(URN_FILE)])
+    assert code == 1
+    assert sorted(got) == [("asset_declaration", URN_FILE, HOLDER, "no_value"),
+                           ("file_assets_row", URN_FILE, HOLDER, "cannot_state")]
+
+
+def test_a_declaration_out_of_vocabulary_does_not_cover_the_file_row(tmp_path, pol, capsys):
+    code, _, got = _file_row_run(tmp_path, pol, capsys, [asset(URN_FILE, {HOLDER: ["H9"]})])
+    assert code == 1
+    assert ("file_assets_row", URN_FILE, HOLDER, "cannot_state") in got
+    assert ("asset_declaration", URN_FILE, HOLDER, "out_of_vocabulary") in got
+
+
+def test_a_declaration_for_another_asset_does_not_cover_the_file_row(tmp_path, pol, capsys):
+    code, _, got = _file_row_run(tmp_path, pol, capsys, [asset(URN_A, {HOLDER: ["H1"]})])
+    assert code == 1
+    assert got == [("file_assets_row", URN_FILE, HOLDER, "cannot_state")]
+
+
+def test_a_file_row_is_covered_per_dimension(tmp_path, pol2, capsys):
+    fake = Fake([asset(URN_FILE, {HOLDER: ["H1"]})], [MAPPER_DEP], files=FILE_ROW_ONLY)
+    code, _, so, _ = go(tmp_path, pol2, fake, capsys=capsys)
+    assert code == 1
+    assert ("file_assets_row", URN_FILE, HOLDER, "covered_by_declaration") in listed(so)
+    assert ("file_assets_row", URN_FILE, "clearance", "cannot_state") in listed(so)
+
+
+def _sim_run(tmp_path, pol, capsys, *flags):
+    fake = Fake([asset("A1")], [ingest_dep(), SIM_DEP])
+    code, _, so, _ = go(tmp_path, pol, fake, *flags, capsys=capsys)
+    return code, {(s, i): v for s, i, _, v in listed(so) if s == "sim_defaults"}
+
+
+def test_a_sim_site_row_is_accepted_when_parts_availability_is_listed_and_the_edge_default_is_not(tmp_path, pol, capsys):
+    lst = _accepted(tmp_path, ["parts_availability"])
+    code, got = _sim_run(tmp_path, pol, capsys, "--accepted-list", str(lst))
+    assert got == {("sim_defaults", "site:site-a"): "dims_not_carried_accepted",
+                   ("sim_defaults", "edge:edge-1"): "cannot_state"}
+    assert code == 1
+
+
+def test_a_sim_site_row_stays_cannot_state_when_parts_availability_is_not_listed(tmp_path, pol, capsys):
+    lst = _accepted(tmp_path, ["asset_logistics_status"])
+    code, got = _sim_run(tmp_path, pol, capsys, "--accepted-list", str(lst))
+    assert code == 1
+    assert got[("sim_defaults", "site:site-a")] == "cannot_state"
+
+
+# A sim site row with no accepted list stays cannot_state: asserted by A7.1 above.
+
+
 def test_owner_and_date_are_printed_where_the_source_has_them(tmp_path, pol, capsys):
     fake = Fake([asset("A1")], ALL_DEPS)
     _, _, so, _ = go(tmp_path, pol, fake, capsys=capsys)
