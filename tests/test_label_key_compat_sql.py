@@ -600,8 +600,9 @@ def _episode(episode_id: str, detected_at: str, nation: str, release: list,
 
 @requires_pg
 def test_failure_episodes_written_with_no_policy_are_keyed_by_the_backfill_as_the_trigger_would():
-    """failure_episodes has no trigger. Rows closed while label_policy had no row
-    hold no key; the script's direct batch statement keys them, in windows of 2
+    """Rows closed while label_policy had no row hold no key: the stamp trigger
+    (on this table since migration 20261212000000) derives none from the columns
+    then. The script's direct batch statement keys them, in windows of 2
     resumed on the two-column primary key, with the key and body the trigger
     gives an inventory row of the same nation and release list."""
     mod = _backfill_module()
@@ -662,7 +663,9 @@ def test_failure_episodes_written_with_no_policy_are_keyed_by_the_backfill_as_th
             got.setdefault(p[0], []).append(p[1:])
         i += 1
 
-    assert got["unkeyed_before"] == [["5", "0"]]
+    # The one row its writer keyed carries a body, so the trigger verified it
+    # and registered its key at insert, before any policy row was held.
+    assert got["unkeyed_before"] == [["5", "1"]]
     assert mod.parse_batch(batch_out[9], 2)[:2] == (0, 5)
 
     parsed = [mod.parse_batch(batch_out[w], 2) for w in range(4)]
