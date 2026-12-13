@@ -142,8 +142,23 @@ LABEL_BODY_VERIFY = {
     "20261202000000_label_body_verify.sql": ["CREATE TABLE label_refusal"],
 }
 
+# Named exception, proposed in the same form (stack #11): the held-policy migration adds the held-policy table and nothing else the fence reports.
+LABEL_POLICY_HELD = {
+    "20261203000000_label_policy_held.sql": ["CREATE TABLE label_policy_held"],
+}
+
+# Named exception, proposed in the same form (stack #12): the declaration-history migration adds the history table and nothing else the fence reports.
+ASSET_DECLARATION_HISTORY = {
+    "20261204000000_asset_declaration_history.sql": ["CREATE TABLE asset_declaration_history"],
+}
+
+# Named exception, proposed in the same form (stack #13): the site-declaration migration adds the site table and nothing else the fence reports.
+SITE_DECLARATION = {
+    "20261205000000_site_declaration.sql": ["CREATE TABLE site_declaration"],
+}
+
 # Every named exception. Each file is excluded from the real-tree check and pinned below to exactly its own list.
-EXCEPTIONS = {**LABEL_KEY_COMPAT, **LABEL_BODY_VERIFY}
+EXCEPTIONS = {**LABEL_KEY_COMPAT, **LABEL_BODY_VERIFY, **LABEL_POLICY_HELD, **ASSET_DECLARATION_HISTORY, **SITE_DECLARATION}
 
 
 def _real_texts():

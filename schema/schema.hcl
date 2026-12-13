@@ -2452,7 +2452,7 @@ table "asset_declaration" {
   }
 
   check "asset_declaration_source_check" {
-    expr = "source IN ('declare', 'expect-confirm')"
+    expr = "source IN ('declare', 'expect-confirm', 'amend-dims')"
   }
 
   # lk1 label key and body (DESIGN-2026-11-06 section 1.3), set by the
@@ -2489,6 +2489,273 @@ table "asset_declaration" {
 
   check "asset_declaration_dims_check" {
     expr = "dims IS NULL OR (jsonb_typeof(dims) = 'object' AND NOT (dims ? 'nation'))"
+  }
+
+  # The reason an amend-dims record gave; NULL for a first declaration
+  # (migration 20261204000000).
+  column "amend_reason" {
+    type = text
+    null = true
+  }
+}
+
+# -----------------------------------------------------------------------------
+# asset_declaration_history -- replaced asset declaration records, never pruned;
+# the current record is in asset_declaration (migration 20261204000000).
+# Store-only: not published, no PEP route.
+# -----------------------------------------------------------------------------
+table "asset_declaration_history" {
+  schema = schema.public
+
+  column "asset_id" {
+    type = text
+    null = false
+  }
+
+  column "serial" {
+    type = text
+    null = true
+  }
+
+  column "unit" {
+    type = text
+    null = false
+  }
+
+  column "originator_nation" {
+    type = text
+    null = false
+  }
+
+  column "releasable_to" {
+    type = sql("text[]")
+    null = false
+    default = sql("'{}'")
+  }
+
+  column "baseline_id" {
+    type = text
+    null = true
+  }
+
+  column "declared_by" {
+    type = text
+    null = false
+  }
+
+  column "declared_at" {
+    type = timestamptz
+    null = false
+  }
+
+  column "source" {
+    type = text
+    null = false
+  }
+
+  column "edge_id" {
+    type = text
+    null = false
+  }
+
+  column "region_id" {
+    type = text
+    null = true
+  }
+
+  column "owning_tier" {
+    type = text
+    null = false
+  }
+
+  column "dims" {
+    type = jsonb
+    null = true
+  }
+
+  column "declared_under" {
+    type = text
+    null = true
+  }
+
+  column "amend_reason" {
+    type = text
+    null = true
+  }
+
+  column "replaced_at" {
+    type = timestamptz
+    null = false
+    default = sql("now()")
+  }
+
+  primary_key {
+    columns = [column.asset_id, column.declared_at]
+  }
+
+  check "asset_declaration_history_dims_check" {
+    expr = "dims IS NULL OR (jsonb_typeof(dims) = 'object' AND NOT (dims ? 'nation'))"
+  }
+}
+
+# Site declarations (ADR-0055 section 1a), the latest record per id. Never
+# pruned (migration 20261205000000).
+table "site_declaration" {
+  schema = schema.public
+
+  column "declaration_id" {
+    type = text
+    null = false
+  }
+
+  column "kind" {
+    type = text
+    null = false
+  }
+
+  column "scope_kind" {
+    type = text
+    null = true
+  }
+
+  column "scope_id" {
+    type = text
+    null = true
+  }
+
+  column "records" {
+    type = sql("text[]")
+    null = true
+  }
+
+  column "match" {
+    type = jsonb
+    null = true
+  }
+
+  column "asset_id" {
+    type = text
+    null = true
+  }
+
+  column "originator_nation" {
+    type = text
+    null = true
+  }
+
+  column "releasable_to" {
+    type = sql("text[]")
+    null = true
+  }
+
+  column "dims" {
+    type = jsonb
+    null = true
+  }
+
+  column "declared_under" {
+    type = text
+    null = true
+  }
+
+  column "declared_by" {
+    type = text
+    null = false
+  }
+
+  column "declared_at" {
+    type = timestamptz
+    null = false
+  }
+
+  column "declared_role" {
+    type = text
+    null = false
+  }
+
+  column "reason" {
+    type = text
+    null = false
+  }
+
+  column "status" {
+    type = text
+    null = false
+  }
+
+  column "supersedes" {
+    type = text
+    null = true
+  }
+
+  column "edge_id" {
+    type = text
+    null = false
+  }
+
+  column "region_id" {
+    type = text
+    null = true
+  }
+
+  column "owning_tier" {
+    type = text
+    null = false
+  }
+
+  column "updated_at" {
+    type = timestamptz
+    null = false
+    default = sql("now()")
+  }
+
+  primary_key {
+    columns = [column.declaration_id]
+  }
+
+  index "site_declaration_scope" {
+    columns = [column.scope_kind, column.scope_id]
+    where   = "status = 'active'"
+  }
+
+  check "site_declaration_kind_check" {
+    expr = "kind IN ('site', 'rule', 'exemption')"
+  }
+
+  check "site_declaration_status_check" {
+    expr = "status IN ('active', 'withdrawn')"
+  }
+
+  check "site_declaration_scope_kind_check" {
+    expr = "scope_kind IN ('edge', 'tier', 'logistics-site')"
+  }
+
+  check "site_declaration_records_check" {
+    expr = "records <@ ARRAY['entity', 'logistics', 'spares']"
+  }
+
+  check "site_declaration_rule_check" {
+    expr = "kind <> 'rule' OR match IS NOT NULL"
+  }
+
+  check "site_declaration_exemption_check" {
+    expr = "kind <> 'exemption' OR (asset_id IS NOT NULL AND originator_nation IS NULL)"
+  }
+
+  check "site_declaration_labelled_check" {
+    expr = "kind = 'exemption' OR (scope_kind IS NOT NULL AND originator_nation IS NOT NULL AND records IS NOT NULL AND cardinality(records) > 0 AND releasable_to IS NOT NULL)"
+  }
+
+  check "site_declaration_dims_check" {
+    expr = "dims IS NULL OR (jsonb_typeof(dims) = 'object' AND NOT (dims ? 'nation'))"
+  }
+
+  check "site_declaration_exemption_dims_check" {
+    expr = "kind <> 'exemption' OR (dims IS NULL AND declared_under IS NULL)"
+  }
+
+  check "site_declaration_declared_under_check" {
+    expr = "dims IS NULL OR declared_under IS NOT NULL"
   }
 }
 
@@ -2557,7 +2824,7 @@ table "asset_correlation" {
   }
 
   check "asset_correlation_source_check" {
-    expr = "source IN ('declare', 'expect-confirm')"
+    expr = "source IN ('declare', 'expect-confirm', 'amend-dims')"
   }
 
   # lk1 label key and body (DESIGN-2026-11-06 section 1.3), set by the
@@ -2939,6 +3206,80 @@ table "label_policy" {
 
   check "label_policy_declaration_check" {
     expr = "declaration IS NULL OR declaration ->> 'policy_id' = policy_id"
+  }
+}
+
+# -----------------------------------------------------------------------------
+# label_policy_held -- the label policies this tier holds, one row per
+# declaration; the newest row of an id is current and at most one row is active
+# (DRAFT-DESIGN-first-dimension-slice section 5.2, migration 20261203000000).
+# -----------------------------------------------------------------------------
+table "label_policy_held" {
+  schema = schema.public
+
+  column "policy_id" {
+    type = text
+    null = false
+  }
+
+  column "declared_at" {
+    type = timestamptz
+    null = false
+  }
+
+  column "declaration" {
+    type = jsonb
+    null = false
+  }
+
+  column "policy_identifier" {
+    type = text
+    null = true
+  }
+
+  column "exports_4774" {
+    type = boolean
+    null = false
+  }
+
+  column "review_period" {
+    type = text
+    null = true
+  }
+
+  column "supersedes" {
+    type = text
+    null = true
+  }
+
+  column "declared_by" {
+    type = text
+    null = false
+  }
+
+  column "reason" {
+    type = text
+    null = false
+  }
+
+  column "active" {
+    type    = boolean
+    null    = false
+    default = false
+  }
+
+  primary_key {
+    columns = [column.policy_id, column.declared_at]
+  }
+
+  index "label_policy_held_one_active" {
+    unique  = true
+    columns = [column.active]
+    where   = "active"
+  }
+
+  check "label_policy_held_id_check" {
+    expr = "declaration ->> 'policy_id' IS NOT DISTINCT FROM policy_id"
   }
 }
 
