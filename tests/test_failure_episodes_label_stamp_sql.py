@@ -227,12 +227,28 @@ def _registry(tag: str) -> str:
     return "SELECT %s, label_key, label::text FROM label_registry ORDER BY 2;" % _lit(tag)
 
 
+def _held_if_present(declaration: dict) -> str:
+    """Also hold the declaration where label_policy_held exists. A later
+    migration (20261203000000, not on this branch's base) adds that table and
+    makes the trigger read declarations from it; this file must pass before and
+    after it. clock_timestamp(): declared_at is in that table's primary key."""
+    return ("DO $held$ BEGIN "
+            "IF to_regclass('public.label_policy_held') IS NOT NULL THEN "
+            "EXECUTE format('INSERT INTO label_policy_held (policy_id, declared_at, declaration, exports_4774, "
+            "declared_by, reason, active) VALUES (%L, clock_timestamp(), %L::jsonb, false, ''example'', ''test'', false)', "
+            + _lit(declaration["policy_id"]) + ", (" + _jb(declaration) + ")::text); "
+            "END IF; END $held$;")
+
+
 def _policy(policy_id: str = POLICY_1, declaration: dict | None = None) -> str:
     """Replace the singleton policy row (optionally with a declaration)."""
-    return ("DELETE FROM label_policy; "
-            "INSERT INTO label_policy (policy_id, declared_by, declared_at, declaration) "
-            "VALUES (%s, 'example', now(), %s);"
-            % (_lit(policy_id), _jb(declaration) if declaration is not None else "NULL"))
+    sql = ("DELETE FROM label_policy; "
+           "INSERT INTO label_policy (policy_id, declared_by, declared_at, declaration) "
+           "VALUES (%s, 'example', now(), %s);"
+           % (_lit(policy_id), _jb(declaration) if declaration is not None else "NULL"))
+    if declaration is not None:
+        sql += "\n" + _held_if_present(declaration)
+    return sql
 
 
 def _ins(episode_id: str, nation: str, release: list, key_sql: str = "NULL", label_sql: str = "NULL",

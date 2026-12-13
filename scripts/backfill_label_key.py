@@ -12,7 +12,9 @@ label_key NULL. This script rewrites them so the trigger stamps them:
 in batches of 5,000 rows by primary key, one commit per batch, the batch count
 logged to stderr.
 
-FAILURE_EPISODES IS AN 18TH TABLE WITH NO TRIGGER. Its key and body are
+FAILURE_EPISODES IS AN 18TH TABLE, STAMPED DIRECTLY. It had no trigger until
+migration 20261212000000; with that migration the trigger also verifies what
+this script assigns, and the statement below is unchanged. Its key and body are
 compiled by the projector when it writes the row, so a row written while
 label_policy had no row keeps both NULL, and nothing rewrites a closed episode
 afterwards: a read filter that admits only listed keys would hide it from every
@@ -93,8 +95,8 @@ TABLES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("asset_fielding", ("serial",)),
 )
 
-# Tables that carry the pair and the two label columns but no trigger: the
-# writer compiles the key. The backfill stamps them directly (direct_batch_sql).
+# Tables that carry the pair and the two label columns and are stamped by a
+# statement of their own, with or without the trigger: the writer compiles the key. The backfill stamps them directly (direct_batch_sql).
 DIRECT_TABLES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("failure_episodes", ("episode_id", "detected_at")),
 )
@@ -175,7 +177,7 @@ def batch_sql(table: str, pk: tuple[str, ...], after: list | None,
 
 def direct_batch_sql(table: str, pk: tuple[str, ...], after: list | None,
                      size: int = BATCH_SIZE) -> str:
-    """One batch for a table with no trigger: the same window as batch_sql, but
+    """One batch for a DIRECT_TABLES table: the same window as batch_sql, but
     the key and body are assigned here from the functions the trigger calls,
     and each new key is registered as the trigger registers it. A row whose key
     comes out NULL is left as it was. Returns the same one row as batch_sql."""
