@@ -163,13 +163,17 @@ def test_schema_hcl_matches_for_the_17_tables_and_the_two_new_ones():
         assert 'column "%s"' % c in registry
 
 
-def test_hcl_tables_with_the_pair_are_the_17_plus_failure_episodes():
+def test_hcl_tables_with_the_pair_are_the_17_plus_failure_episodes_and_the_declaration_tables():
+    # asset_declaration_history is store-only: replaced records as they stood,
+    # with no label columns and no trigger, published to nobody.
+    # site_declaration states a label for a class of records. It is not a labelled
+    # record, so it has no label columns and no trigger.
     src = HCL.read_text(encoding="utf-8")
     carriers = set()
     for m in re.finditer(r'^table "(\w+)" \{\n(.*?)^\}\n', src, re.S | re.M):
         if 'column "originator_nation"' in m.group(2) and 'column "releasable_to"' in m.group(2):
             carriers.add(m.group(1))
-    assert carriers == set(TABLES) | {"failure_episodes"}
+    assert carriers == set(TABLES) | {"failure_episodes", "asset_declaration_history", "site_declaration"}
 
 
 def test_failure_episodes_hcl_keeps_its_own_label_columns_and_checks():
@@ -319,7 +323,9 @@ def test_chain_applies_on_empty_database_and_creates_the_catalog_objects():
             " ||| (SELECT count(*) FROM pg_trigger WHERE tgrelid=('public.'||%s)::regclass AND tgname=%s "
             "AND NOT tgisinternal AND tgtype = 23 AND tgfoid = 'public.label_key_stamp()'::regprocedure)"
             % (_lit(t), _lit(t), _lit(t), t, _lit(t), _lit(TRIGGER))))
-    parts.append(_tag("triggers_total", "(SELECT count(*) FROM pg_trigger WHERE tgname=%s AND NOT tgisinternal)" % _lit(TRIGGER)))
+    # failure_episodes gets the same trigger later (20261212000000); it is not one of this migration's 17.
+    parts.append(_tag("triggers_total", "(SELECT count(*) FROM pg_trigger WHERE tgname=%s AND NOT tgisinternal "
+                      "AND tgrelid <> 'public.failure_episodes'::regclass)" % _lit(TRIGGER)))
     parts.append(_tag("registry_cols", "(SELECT string_agg(column_name||':'||data_type||':'||is_nullable, ',' ORDER BY ordinal_position) "
                       "FROM information_schema.columns WHERE table_schema='public' AND table_name='label_registry')"))
     parts.append(_tag("policy_cols", "(SELECT string_agg(column_name||':'||data_type||':'||is_nullable, ',' ORDER BY ordinal_position) "
@@ -598,8 +604,9 @@ def _episode(episode_id: str, detected_at: str, nation: str, release: list,
 
 @requires_pg
 def test_failure_episodes_written_with_no_policy_are_keyed_by_the_backfill_as_the_trigger_would():
-    """failure_episodes has no trigger. Rows closed while label_policy had no row
-    hold no key; the script's direct batch statement keys them, in windows of 2
+    """Rows closed while label_policy had no row hold no key: the stamp trigger
+    (on this table since migration 20261212000000) derives none from the columns
+    then. The script's direct batch statement keys them, in windows of 2
     resumed on the two-column primary key, with the key and body the trigger
     gives an inventory row of the same nation and release list."""
     mod = _backfill_module()
@@ -642,6 +649,7 @@ def test_failure_episodes_written_with_no_policy_are_keyed_by_the_backfill_as_th
         "SELECT 'inv', id, label_key, label::text FROM inventory_items ORDER BY id;",
         _tag("registry_after_trigger", "(SELECT count(*) FROM label_registry)"),
         _tag("count_sql", "(%s)" % mod.count_sql("failure_episodes")),
+        _tag("refusals", "(SELECT count(*) FROM label_refusal WHERE table_name = 'failure_episodes')"),
         "ROLLBACK;", "",
     ])
     proc = _run_psql(script)
@@ -660,7 +668,9 @@ def test_failure_episodes_written_with_no_policy_are_keyed_by_the_backfill_as_th
             got.setdefault(p[0], []).append(p[1:])
         i += 1
 
-    assert got["unkeyed_before"] == [["5", "0"]]
+    # The one row its writer keyed carries a body, so the trigger verified it
+    # and registered its key at insert, before any policy row was held.
+    assert got["unkeyed_before"] == [["5", "1"]]
     assert mod.parse_batch(batch_out[9], 2)[:2] == (0, 5)
 
     parsed = [mod.parse_batch(batch_out[w], 2) for w in range(4)]
@@ -690,3 +700,5 @@ def test_failure_episodes_written_with_no_policy_are_keyed_by_the_backfill_as_th
     assert got["registry_after_trigger"] == [["3"]]
     # What is left for --count: the one row that cannot be keyed.
     assert got["count_sql"] == [["1"]]
+    # The backfill's write passed through the trigger and nothing was refused.
+    assert got["refusals"] == [["0"]]
