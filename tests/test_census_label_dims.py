@@ -272,6 +272,80 @@ def test_every_source_is_listed_under_its_own_id_when_none_states_the_dimension(
     assert r["not_stated"] and len(r["not_stated"]) == 8
 
 
+# --- a file assets row covered by the asset's own declaration; sim site rows ----
+
+FILE_ROW_ONLY = {"/ontology/releasability.yaml": json.dumps({"assets": FILE_DOC["assets"]})}
+HOLDER = "data_rights_holder"
+
+
+def _file_row_run(tmp_path, pol, capsys, rows):
+    fake = Fake(rows, [MAPPER_DEP], files=FILE_ROW_ONLY)
+    code, out, so, _ = go(tmp_path, pol, fake, capsys=capsys)
+    return code, out, listed(so)
+
+
+def test_a_file_row_is_covered_when_its_asset_declaration_states_the_dimension(tmp_path, pol, capsys):
+    code, out, got = _file_row_run(tmp_path, pol, capsys, [asset(URN_FILE, {HOLDER: ["H1"]})])
+    assert got == [("file_assets_row", URN_FILE, HOLDER, "covered_by_declaration")]
+    assert code == 0
+    r = result_json(out)
+    assert r["counts_by_verdict"] == {"covered_by_declaration": 1, "stated": 1}
+    assert r["sources"]["file_assets_row"]["verdicts"] == {"covered_by_declaration": 1}
+    assert [j["verdict"] for j in r["not_stated"]] == ["covered_by_declaration"]  # listed, never hidden
+
+
+def test_a_declaration_with_no_value_does_not_cover_the_file_row(tmp_path, pol, capsys):
+    code, _, got = _file_row_run(tmp_path, pol, capsys, [asset(URN_FILE)])
+    assert code == 1
+    assert sorted(got) == [("asset_declaration", URN_FILE, HOLDER, "no_value"),
+                           ("file_assets_row", URN_FILE, HOLDER, "cannot_state")]
+
+
+def test_a_declaration_out_of_vocabulary_does_not_cover_the_file_row(tmp_path, pol, capsys):
+    code, _, got = _file_row_run(tmp_path, pol, capsys, [asset(URN_FILE, {HOLDER: ["H9"]})])
+    assert code == 1
+    assert ("file_assets_row", URN_FILE, HOLDER, "cannot_state") in got
+    assert ("asset_declaration", URN_FILE, HOLDER, "out_of_vocabulary") in got
+
+
+def test_a_declaration_for_another_asset_does_not_cover_the_file_row(tmp_path, pol, capsys):
+    code, _, got = _file_row_run(tmp_path, pol, capsys, [asset(URN_A, {HOLDER: ["H1"]})])
+    assert code == 1
+    assert got == [("file_assets_row", URN_FILE, HOLDER, "cannot_state")]
+
+
+def test_a_file_row_is_covered_per_dimension(tmp_path, pol2, capsys):
+    fake = Fake([asset(URN_FILE, {HOLDER: ["H1"]})], [MAPPER_DEP], files=FILE_ROW_ONLY)
+    code, _, so, _ = go(tmp_path, pol2, fake, capsys=capsys)
+    assert code == 1
+    assert ("file_assets_row", URN_FILE, HOLDER, "covered_by_declaration") in listed(so)
+    assert ("file_assets_row", URN_FILE, "clearance", "cannot_state") in listed(so)
+
+
+def _sim_run(tmp_path, pol, capsys, *flags):
+    fake = Fake([asset("A1")], [ingest_dep(), SIM_DEP])
+    code, _, so, _ = go(tmp_path, pol, fake, *flags, capsys=capsys)
+    return code, {(s, i): v for s, i, _, v in listed(so) if s == "sim_defaults"}
+
+
+def test_a_sim_site_row_is_accepted_when_parts_availability_is_listed_and_the_edge_default_is_not(tmp_path, pol, capsys):
+    lst = _accepted(tmp_path, ["parts_availability"])
+    code, got = _sim_run(tmp_path, pol, capsys, "--accepted-list", str(lst))
+    assert got == {("sim_defaults", "site:site-a"): "dims_not_carried_accepted",
+                   ("sim_defaults", "edge:edge-1"): "cannot_state"}
+    assert code == 1
+
+
+def test_a_sim_site_row_stays_cannot_state_when_parts_availability_is_not_listed(tmp_path, pol, capsys):
+    lst = _accepted(tmp_path, ["asset_logistics_status"])
+    code, got = _sim_run(tmp_path, pol, capsys, "--accepted-list", str(lst))
+    assert code == 1
+    assert got[("sim_defaults", "site:site-a")] == "cannot_state"
+
+
+# A sim site row with no accepted list stays cannot_state: asserted by A7.1 above.
+
+
 def test_owner_and_date_are_printed_where_the_source_has_them(tmp_path, pol, capsys):
     fake = Fake([asset("A1")], ALL_DEPS)
     _, _, so, _ = go(tmp_path, pol, fake, capsys=capsys)
@@ -1707,3 +1781,167 @@ def test_pg_the_whole_script_leaves_every_table_as_it_was(tmp_path, pol, capsys)
         assert ("site_declaration", "ps_logistics", "data_rights_holder", "dims_not_carried") in listed(so)
     finally:
         _psql_at(admin, f"DROP DATABASE IF EXISTS {name}")
+
+
+# ---------------------------------------------------------------------------
+# The signed sidecar rule on the accepted list (invented name, nation and bounds)
+# ---------------------------------------------------------------------------
+
+BOX = {"name": "box-a", "nation": "ATL", "south": 1.0, "north": 3.0, "west": 2.0, "east": 4.0}
+BOX_EDGES = ["edge-1"]
+
+
+def _box_running(**over):
+    """The DIS_NATION_RULES document of one running geofence rule, equal to BOX unless overridden."""
+    g = {"south": BOX["south"], "west": BOX["west"], "north": BOX["north"], "east": BOX["east"]}
+    g.update({k: over.pop(k) for k in list(over) if k in g})
+    rule = {"name": BOX["name"], "nation": BOX["nation"], "match": {"geofence": g}}
+    rule.update(over)
+    return {"overrides": {}, "rules": [rule]}
+
+
+def _box_list(tmp_path: Path, edges=None, rule_over=None, body_over=None, name="box.json") -> Path:
+    rule = {**BOX, "edges": BOX_EDGES if edges is None else edges, **(rule_over or {})}
+    body = {"signed_by": SIGNER, "signed_at": "2026-12-03", "rule": rule, **(body_over or {})}
+    p = tmp_path / name
+    p.write_text(json.dumps({"accepted_nation_only": {"signed_by": SIGNER, "signed_at": "2026-12-03",
+                                                      "tables": LOGISTICS_TABLES},
+                             "accepted_sidecar_rule": body}), encoding="utf-8", newline="\n")
+    return p
+
+
+def _box_run(tmp_path, pol, capsys, running, edges=None, deps=None):
+    fake = Fake([], [ingest_dep(running)] if deps is None else deps)
+    code, out, so, _ = go(tmp_path, pol, fake, "--accepted-list", str(_box_list(tmp_path, edges)),
+                          capsys=capsys)
+    return code, out, [r for r in listed(so) if r[0] == "sidecar"]
+
+
+def test_a_running_rule_equal_to_the_signed_rule_is_accepted_and_exits_0(tmp_path, pol, capsys):
+    code, out, got = _box_run(tmp_path, pol, capsys, _box_running())
+    assert code == 0
+    assert got == [("sidecar", "edge-1/rule/0", HOLDER, "sidecar_rule_accepted")]
+    assert result_json(out)["accepted_list"]["sidecar_rule"] == {"name": "box-a", "edges": ["edge-1"]}
+    assert result_json(out)["notes"]["accepted_sidecar_rule_not_checked_here"] == 0
+
+
+@pytest.mark.parametrize("field,value", [
+    ("name", "box-b"), ("nation", "BDR"), ("south", 1.5), ("north", 3.5), ("west", 2.5), ("east", 4.5)])
+def test_a_running_rule_that_differs_in_one_field_is_not_accepted(tmp_path, pol, capsys, field, value):
+    code, _, got = _box_run(tmp_path, pol, capsys, _box_running(**{field: value}))
+    assert code == 1
+    assert sorted(got) == [("sidecar", "edge-1/rule/0", HOLDER, "cannot_state"),
+                           ("sidecar", "edge-1/rule/box-a", HOLDER, "accepted_rule_not_running")]
+
+
+def test_the_signed_rule_on_an_edge_that_is_not_signed_is_not_accepted(tmp_path, pol, capsys):
+    code, _, got = _box_run(tmp_path, pol, capsys, _box_running(), edges=["edge-9"])
+    assert code == 1
+    assert sorted(got) == [("sidecar", "edge-1/rule/0", HOLDER, "cannot_state"),
+                           ("sidecar", "edge-9/rule/box-a", HOLDER, "accepted_rule_not_running")]
+
+
+def test_a_second_running_rule_stays_cannot_state_beside_the_accepted_one(tmp_path, pol, capsys):
+    running = _box_running()
+    running["rules"].append({"name": "box-c", "nation": "BDR", "match": {"marking": "x"}})
+    code, _, got = _box_run(tmp_path, pol, capsys, running)
+    assert code == 1
+    assert sorted(got) == [("sidecar", "edge-1/rule/0", HOLDER, "sidecar_rule_accepted"),
+                           ("sidecar", "edge-1/rule/1", HOLDER, "cannot_state")]
+
+
+def test_a_signed_rule_with_an_ingest_deployment_holding_no_rules_is_not_running(tmp_path, pol, capsys):
+    code, _, got = _box_run(tmp_path, pol, capsys, {"overrides": {}, "rules": []})
+    assert code == 1
+    assert got == [("sidecar", "edge-1/rule/box-a", HOLDER, "accepted_rule_not_running")]
+
+
+def test_a_signed_rule_is_not_checked_where_there_is_no_ingest_deployment(tmp_path, pol, capsys):
+    code, out, got = _box_run(tmp_path, pol, capsys, None, deps=[MAPPER_DEP])
+    assert got == []
+    assert result_json(out)["notes"]["accepted_sidecar_rule_not_checked_here"] == 1
+
+
+def test_an_integer_bound_equals_the_same_float_bound(tmp_path, pol, capsys):
+    code, _, got = _box_run(tmp_path, pol, capsys, _box_running(south=1, north=3, west=2, east=4))
+    assert code == 0
+    assert got == [("sidecar", "edge-1/rule/0", HOLDER, "sidecar_rule_accepted")]
+
+
+def test_a_non_geofence_match_under_the_signed_name_is_not_accepted(tmp_path, pol, capsys):
+    running = _box_running()
+    running["rules"][0]["match"] = {"marking": "x"}
+    code, _, got = _box_run(tmp_path, pol, capsys, running)
+    assert code == 1
+    assert ("sidecar", "edge-1/rule/0", HOLDER, "cannot_state") in got
+
+
+def test_an_override_stays_cannot_state_beside_the_signed_rule(tmp_path, pol, capsys):
+    running = _box_running()
+    running["overrides"] = {URN_A: "ATL"}
+    code, _, got = _box_run(tmp_path, pol, capsys, running)
+    assert code == 1
+    assert sorted(got) == [("sidecar", f"edge-1/override/{URN_A}", HOLDER, "cannot_state"),
+                           ("sidecar", "edge-1/rule/0", HOLDER, "sidecar_rule_accepted")]
+
+
+def test_without_a_signed_rule_a_matching_looking_rule_is_cannot_state(tmp_path, pol, capsys):
+    fake = Fake([], [ingest_dep(_box_running())])
+    code, out, so, _ = go(tmp_path, pol, fake, capsys=capsys)
+    assert code == 1
+    assert ("sidecar", "edge-1/rule/0", HOLDER, "cannot_state") in listed(so)
+    assert "accepted_sidecar_rule_not_checked_here" not in result_json(out)["notes"]
+
+
+def test_a_list_without_the_rule_section_has_no_signed_rule(tmp_path):
+    assert cd.load_sidecar_rule(str(_accepted(tmp_path))) is None
+
+
+def test_the_signed_rule_loads_without_its_signer(tmp_path):
+    got = cd.load_sidecar_rule(str(_box_list(tmp_path)))
+    assert got == {**BOX, "edges": ["edge-1"]}
+    assert cd.load_accepted_list(str(_box_list(tmp_path)))[0] == frozenset(LOGISTICS_TABLES)
+
+
+@pytest.mark.parametrize("make", [
+    "body_extra", "rule_extra", "rule_missing", "bool_bound", "string_bound", "nation_lower",
+    "empty_name", "empty_edges", "dup_edges", "empty_edge_name", "bad_date", "rule_not_object"])
+def test_a_malformed_sidecar_rule_refuses_the_whole_list_without_a_value(tmp_path, make):
+    kw = {"body_over": {}, "rule_over": {}}
+    if make == "body_extra":
+        kw["body_over"] = {"note": "x"}
+    elif make == "rule_extra":
+        kw["rule_over"] = {"note": "x"}
+    elif make == "rule_missing":
+        kw["body_over"] = {"rule": {k: v for k, v in {**BOX, "edges": ["edge-1"]}.items() if k != "east"}}
+    elif make == "bool_bound":
+        kw["rule_over"] = {"south": True}
+    elif make == "string_bound":
+        kw["rule_over"] = {"south": "1.0"}
+    elif make == "nation_lower":
+        kw["rule_over"] = {"nation": "atl"}
+    elif make == "empty_name":
+        kw["rule_over"] = {"name": ""}
+    elif make == "empty_edges":
+        kw["rule_over"] = {"edges": []}
+    elif make == "dup_edges":
+        kw["rule_over"] = {"edges": ["edge-1", "edge-1"]}
+    elif make == "empty_edge_name":
+        kw["rule_over"] = {"edges": [""]}
+    elif make == "bad_date":
+        kw["body_over"] = {"signed_at": "03/12/2026"}
+    elif make == "rule_not_object":
+        kw["body_over"] = {"rule": "box-a"}
+    with pytest.raises(cd.Refusal) as e:
+        cd.load_sidecar_rule(str(_box_list(tmp_path, **kw)))
+    assert e.value.reason.startswith("accepted_list_malformed")
+    for v in ("ATL", "atl", "1.0", "2.0", "3.0", "4.0", "box-a"):
+        assert v not in e.value.reason
+    with pytest.raises(cd.Refusal):
+        cd.load_accepted_list(str(_box_list(tmp_path, **kw)))
+
+
+def test_an_unsigned_sidecar_rule_is_unsigned_not_malformed(tmp_path):
+    with pytest.raises(cd.Refusal) as e:
+        cd.load_sidecar_rule(str(_box_list(tmp_path, body_over={"signed_by": "  "})))
+    assert e.value.reason.startswith("accepted_list_unsigned")

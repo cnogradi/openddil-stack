@@ -21,10 +21,15 @@ SOURCES (each can label a record; only the first two can state a dimension)
                                  logistics or spares records is
                                  dims_not_carried with the flag.
     file assets row, file default   /ontology/releasability.yaml in the pods that
-                                 mount it. cannot_state.
+                                 mount it. cannot_state; a row is covered_by_declaration
+                                 for a dimension its asset's own declaration states.
     sidecar rule or override     DIS_NATION_RULES in the ingest Deployment. An
-                                 exempt override is not listed. cannot_state.
-    logistics sim defaults       edge defaults, site nation and sites. cannot_state.
+                                 exempt override is not listed. cannot_state, except
+                                 the one geofence rule the accepted list signs
+                                 (sidecar_rule_accepted, on its signed edges).
+    logistics sim defaults       edge defaults, site nation and sites. cannot_state; a
+                                 site row labels only spares records, so with
+                                 parts_availability accepted it is dims_not_carried_accepted.
 The four legacy sources are read as migrate_site_declarations.py plan reads
 them (openddil-contracts scripts/migrate_site_declarations.py at fb8777a,
 branch lib/openddil-labels-policy): an env var that is not inline is refused.
@@ -38,6 +43,9 @@ VERDICTS, one line per declaration and dimension that is not stated:
     out_of_vocabulary  a value the policy does not list.
     malformed          the wrong shape for the dimension's type.
     cannot_state       the source has no way to state a dimension.
+    covered_by_declaration
+                       a file assets row whose asset_declaration (same id) states
+                       the dimension. Still listed; not an open gap.
     undeclared_key     dims holds a key the policy does not declare.
     dims_not_carried   a site declaration that covers only logistics or spares
                        records, which carry no dimension: nation alone decides
@@ -46,6 +54,15 @@ VERDICTS, one line per declaration and dimension that is not stated:
                        the same, when every table the declaration's records reach
                        (logistics: asset_logistics_status, asset_fielding; spares:
                        parts_availability) is on --accepted-list. Still listed.
+    sidecar_rule_accepted
+                       a running sidecar rule equal, on name, nation, the four
+                       geofence bounds and its edge, to the accepted list's signed
+                       rule. Still listed; not an open gap.
+    accepted_rule_not_running
+                       the signed rule has no matching running rule on a signed edge
+                       (id EDGE/rule/NAME, owner and date empty). An open gap. Only
+                       when the sidecar source is read at this tier; else census.json
+                       notes accepted_sidecar_rule_not_checked_here is 1.
 Each line is source, id, dimension, verdict, owner, date (TAB-separated). No
 nation, holder or vocabulary value is printed or written, and no raw dims.
 
@@ -62,7 +79,10 @@ ACCEPTED LIST (C-1, D1). --accepted-list FILE is the project owner's signed list
 table: {"accepted_nation_only": {"signed_by", "signed_at", "tables": [...]}}, and optionally
 a second section "accepted_region_unlabelled" of the same shape, whose tables may only be
 region_fleet_summary, region_top_factors and region_wear_trends (a bad region section
-refuses the whole list). Only
+refuses the whole list). A third optional section "accepted_sidecar_rule" signs one
+named geofence rule: {"signed_by", "signed_at", "rule": {"name", "nation", "south",
+"north", "west", "east", "edges"}}. It excuses only a running sidecar rule equal to it
+on a listed edge; a nation and bounds are never printed or written, only the name and edges. Only
 asset_logistics_status, asset_fielding and parts_availability may be on it. It is
 loaded after the policy file and before the cluster guard; a list that is
 unreadable, malformed, unsigned, or names an unknown table or any other labelled
@@ -149,8 +169,11 @@ STATED, NO_VALUE, OUT_OF_VOCAB = "stated", "no_value", "out_of_vocabulary"
 MALFORMED, CANNOT_STATE, UNDECLARED = "malformed", "cannot_state", "undeclared_key"
 NOT_CARRIED = "dims_not_carried"
 NOT_CARRIED_ACCEPTED = "dims_not_carried_accepted"
+COVERED = "covered_by_declaration"
+RULE_ACCEPTED = "sidecar_rule_accepted"
+RULE_NOT_RUNNING = "accepted_rule_not_running"
 VERDICTS = (STATED, NO_VALUE, OUT_OF_VOCAB, MALFORMED, CANNOT_STATE, UNDECLARED, NOT_CARRIED,
-            NOT_CARRIED_ACCEPTED)
+            NOT_CARRIED_ACCEPTED, COVERED, RULE_ACCEPTED, RULE_NOT_RUNNING)
 RECORDS = frozenset({"entity", "logistics", "spares"})  # site_declaration.records
 # Which tables a site declaration's record types reach. This is the census's own
 # mapping (lane 03, 4 December) and is not yet in a design.
@@ -607,7 +630,8 @@ def file_declarations(rel_doc: dict) -> tuple[list[dict], list[dict]]:
 
 
 def sidecar_declarations(ingest: dict) -> tuple[list[dict], int]:
-    """(rules and overrides, exempt overrides left out)."""
+    """(rules and overrides, exempt overrides left out). A rule declaration also
+    carries its edge and the raw rule, for the accepted-rule match."""
     out, exempt = [], 0
     for edge in sorted(ingest):
         try:
@@ -624,8 +648,8 @@ def sidecar_declarations(ingest: dict) -> tuple[list[dict], int]:
                 exempt += 1
             else:
                 out.append(_legacy("sidecar", f"{edge}/override/{urn}"))
-        for i, _rule in enumerate(rules):
-            out.append(_legacy("sidecar", f"{edge}/rule/{i}"))
+        for i, rule in enumerate(rules):
+            out.append({**_legacy("sidecar", f"{edge}/rule/{i}"), "edge": edge, "rule": rule})
     return out, exempt
 
 
@@ -639,7 +663,7 @@ def sim_declarations(sim: dict, edges: list[str]) -> tuple[list[dict], int]:
     unused = len(set(sim["edge_defaults"]) - set(edges))
     for site, nation in sorted(sim["sites"].items()):
         if nation:
-            out.append(_legacy("sim_defaults", f"site:{site}"))
+            out.append({**_legacy("sim_defaults", f"site:{site}"), "reaches": RECORD_TABLES["spares"]})
     return out, unused
 
 
@@ -746,6 +770,44 @@ def undeclared_keys(policy, dims) -> list[str]:
     return sorted(set(out))
 
 
+def _check_signed(by: str, at: str, bad: Refusal) -> None:
+    """Signer and date present, date YYYY-MM-DD."""
+    if not by.strip() or not at.strip():
+        raise Refusal("accepted_list_unsigned: signed_by or signed_at is empty")
+    try:
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", at):
+            raise ValueError(at)
+        datetime.date.fromisoformat(at)
+    except ValueError:
+        raise bad
+
+
+def _is_num(x) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool)
+
+
+BOUNDS = ("south", "west", "north", "east")
+RULE_KEYS = {"name", "nation", "edges", *BOUNDS}
+
+
+def _section_rule(body, bad: Refusal) -> dict:
+    """The sidecar rule section: shape, then signer and date. Returns the rule."""
+    if not isinstance(body, dict) or set(body) != {"signed_by", "signed_at", "rule"}:
+        raise bad
+    by, at, rule = body["signed_by"], body["signed_at"], body["rule"]
+    if not (isinstance(by, str) and isinstance(at, str) and isinstance(rule, dict) and set(rule) == RULE_KEYS):
+        raise bad
+    name, nation, edges = rule["name"], rule["nation"], rule["edges"]
+    if not (isinstance(name, str) and name.strip()
+            and isinstance(nation, str) and re.fullmatch(r"[A-Z]{3}", nation)
+            and all(_is_num(rule[b]) for b in BOUNDS)
+            and isinstance(edges, list) and edges
+            and all(isinstance(e, str) and e for e in edges) and len(set(edges)) == len(edges)):
+        raise bad
+    _check_signed(by, at, bad)
+    return rule
+
+
 def _section_tables(body, bad: Refusal) -> list:
     """The checks one section of the accepted list shares: shape, non-empty unique
     strings, signer and date present, date YYYY-MM-DD. Returns the tables."""
@@ -755,18 +817,11 @@ def _section_tables(body, bad: Refusal) -> list:
     if not (isinstance(by, str) and isinstance(at, str) and isinstance(tables, list)
             and tables and all(isinstance(t, str) for t in tables) and len(set(tables)) == len(tables)):
         raise bad
-    if not by.strip() or not at.strip():
-        raise Refusal("accepted_list_unsigned: signed_by or signed_at is empty")
-    try:
-        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", at):
-            raise ValueError(at)
-        datetime.date.fromisoformat(at)
-    except ValueError:
-        raise bad
+    _check_signed(by, at, bad)
     return tables
 
 
-def _load_sections(path: str) -> tuple[frozenset, frozenset, str]:
+def _load_sections(path: str) -> tuple[frozenset, frozenset, str, dict | None]:
     try:
         raw = pathlib.Path(path).read_bytes()
         doc = json.loads(raw.decode("utf-8"))
@@ -774,12 +829,15 @@ def _load_sections(path: str) -> tuple[frozenset, frozenset, str]:
         raise Refusal("accepted_list_unreadable: the accepted list is missing or not JSON")
     bad = Refusal("accepted_list_malformed: expected only "
                   '{"accepted_nation_only": {"signed_by", "signed_at", "tables"}} or that and '
-                  '"accepted_region_unlabelled" of the same shape')
-    if not isinstance(doc, dict) or set(doc) not in ({"accepted_nation_only"},
-                                                      {"accepted_nation_only", "accepted_region_unlabelled"}):
+                  '"accepted_region_unlabelled" of the same shape, or either with '
+                  '"accepted_sidecar_rule": {"signed_by", "signed_at", "rule": {"name", "nation", '
+                  '"south", "north", "west", "east", "edges"}}')
+    if not isinstance(doc, dict) or "accepted_nation_only" not in doc or \
+            not set(doc) <= {"accepted_nation_only", "accepted_region_unlabelled", "accepted_sidecar_rule"}:
         raise bad
     tables = _section_tables(doc["accepted_nation_only"], bad)
     region = _section_tables(doc["accepted_region_unlabelled"], bad) if "accepted_region_unlabelled" in doc else []
+    rule = _section_rule(doc["accepted_sidecar_rule"], bad) if "accepted_sidecar_rule" in doc else None
     for t in tables:
         if t not in LABELLED_TABLES:
             raise Refusal(f"accepted_list_unknown_table: {clean(t, 64)} is not a labelled table")
@@ -791,14 +849,14 @@ def _load_sections(path: str) -> tuple[frozenset, frozenset, str]:
         if t not in REGION_TABLES:
             raise Refusal(f"accepted_list_forbidden_table: {clean(t, 64)} may not be on the region section "
                           f"(only {', '.join(REGION_TABLES)})")
-    return frozenset(tables), frozenset(region), hashlib.sha256(raw).hexdigest()
+    return frozenset(tables), frozenset(region), hashlib.sha256(raw).hexdigest(), rule
 
 
 def load_accepted_list(path: str) -> tuple[frozenset, str]:
     """(tables, file sha256) of the project owner's signed list (C-1). The signer
     is checked and never returned, printed or written. The optional region
-    section is checked too, so a bad one refuses the whole list."""
-    tables, _, sha = _load_sections(path)
+    and sidecar rule sections are checked too, so a bad one refuses the whole list."""
+    tables, _, sha, _ = _load_sections(path)
     return tables, sha
 
 
@@ -808,12 +866,54 @@ def load_region_section(path: str) -> frozenset:
     return _load_sections(path)[1]
 
 
-def judge(decls: list[dict], policy, site_dims_read: bool, accepted: frozenset | None = None) -> list[dict]:
+def load_sidecar_rule(path: str) -> dict | None:
+    """The signed sidecar rule (name, nation, the four bounds, edges), None when
+    the list has no such section. Every check of load_accepted_list runs first.
+    The signer is never returned."""
+    return _load_sections(path)[3]
+
+
+def rule_matches(raw, edge: str, rule: dict) -> bool:
+    """A running sidecar rule is the signed one: exactly name, nation and a geofence
+    match with the four numeric bounds, each equal, on a signed edge."""
+    if not (isinstance(raw, dict) and set(raw) == {"name", "nation", "match"}):
+        return False
+    m = raw["match"]
+    if not (isinstance(m, dict) and set(m) == {"geofence"}):
+        return False
+    g = m["geofence"]
+    if not (isinstance(g, dict) and set(g) == set(BOUNDS) and all(_is_num(g[b]) for b in BOUNDS)):
+        return False
+    return (raw["name"] == rule["name"] and raw["nation"] == rule["nation"]
+            and all(float(g[b]) == float(rule[b]) for b in BOUNDS) and edge in rule["edges"])
+
+
+def not_running_rule(decls: list[dict], policy, rule: dict) -> list[dict]:
+    """One accepted_rule_not_running judgment per checked dimension for each signed
+    edge (sorted) that has no matching running rule declaration."""
+    out = []
+    for edge in sorted(rule["edges"]):
+        if any(d["source"] == "sidecar" and d.get("edge") == edge and "rule" in d
+               and rule_matches(d["rule"], edge, rule) for d in decls):
+            continue
+        out += [{"source": "sidecar", "id": f"{edge}/rule/{rule['name']}", "owner": "", "date": "",
+                 "dimension": dim.name, "verdict": RULE_NOT_RUNNING} for dim in checked_dimensions(policy)]
+    return out
+
+
+def judge(decls: list[dict], policy, site_dims_read: bool, accepted: frozenset | None = None,
+          rule: dict | None = None) -> list[dict]:
     """One judgment per declaration and dimension (plus one per undeclared key).
     With an accepted list, a dims_not_carried whose declaration reaches only
-    listed tables is dims_not_carried_accepted."""
+    listed tables is dims_not_carried_accepted. A declaration that cannot state
+    and has "reaches" (a sim site row) is the same when all its tables are listed.
+    A file assets row is covered_by_declaration, per dimension, when the
+    asset_declaration with the same id states it. A sidecar rule equal to the
+    signed `rule` is sidecar_rule_accepted; any other sidecar declaration is not."""
     dims_list = checked_dimensions(policy)
     out = []
+    stated_by = {d["id"]: {x.name for x in dims_list if judge_dimension(x, d["dims"]) == STATED}
+                 for d in decls if d["source"] == "asset_declaration"}
     for d in decls:
         can = d["can_state"]
         if can is None:
@@ -828,9 +928,23 @@ def judge(decls: list[dict], policy, site_dims_read: bool, accepted: frozenset |
             reached = {t for r in d["records"] for t in RECORD_TABLES.get(r, ())}
             if reached and reached <= accepted:
                 nc = NOT_CARRIED_ACCEPTED
+        rule_ok = (rule is not None and d["source"] == "sidecar" and "rule" in d
+                   and rule_matches(d["rule"], d["edge"], rule))
+        reaches = d.get("reaches") or ()
+        reach_ok = (not can and accepted is not None and bool(reaches)
+                    and all(t in accepted for t in reaches))
         base = {"source": d["source"], "id": d["id"], "owner": d["owner"], "date": d["date"]}
         for dim in dims_list:
-            v = nc if not_carried else judge_dimension(dim, d["dims"]) if can else CANNOT_STATE
+            if rule_ok:
+                v = RULE_ACCEPTED
+            elif not_carried:
+                v = nc
+            elif can:
+                v = judge_dimension(dim, d["dims"])
+            elif d["source"] == "file_assets_row" and dim.name in stated_by.get(d["id"], ()):
+                v = COVERED
+            else:
+                v = NOT_CARRIED_ACCEPTED if reach_ok else CANNOT_STATE
             out.append({**base, "dimension": dim.name, "verdict": v})
         if can:
             for k in undeclared_keys(policy, d["dims"]):
@@ -853,7 +967,8 @@ def line_of(j: dict) -> str:
 
 def build_result(policy, sha: str, site_dims_read: bool, store: dict, judgments: list[dict],
                  declared: dict, before: dict, after: dict, notes: dict,
-                 accepted: tuple | None = None, no_body: dict | None = None) -> dict:
+                 accepted: tuple | None = None, no_body: dict | None = None,
+                 rule: dict | None = None) -> dict:
     sources = {}
     for s in SOURCES:
         st = store["state"][s]
@@ -876,7 +991,9 @@ def build_result(policy, sha: str, site_dims_read: bool, store: dict, judgments:
                        "changed": sorted(t for t in before if before[t] != after.get(t))},
         "notes": notes,
         "accepted_list": (None if accepted is None else
-                          {"sha256": accepted[1], "tables": sorted(accepted[0])}),
+                          {"sha256": accepted[1], "tables": sorted(accepted[0]),
+                           **({"sidecar_rule": {"name": rule["name"], "edges": sorted(rule["edges"])}}
+                              if rule else {})}),
         "no_body": no_body,
     }
 
@@ -954,7 +1071,8 @@ def write_files(out_dir: pathlib.Path, result: dict) -> None:
 # --------------------------------------------------------------------------
 
 def run_census(kube: ReadKube, policy, sha: str, site_dims_read: bool, out=None,
-               accepted: tuple | None = None) -> tuple[dict, int]:
+               accepted: tuple | None = None, rule: dict | None = None) -> tuple[dict, int]:
+    """Read, judge and print. `rule` is the accepted list's signed sidecar rule."""
     out = out or sys.stdout
     shape = read_shape(kube, site_dims_read)
     tables = ["asset_declaration"] + (["site_declaration"] if shape["site_table"] else [])
@@ -973,10 +1091,15 @@ def run_census(kube: ReadKube, policy, sha: str, site_dims_read: bool, out=None,
     declared: dict[str, int] = {}
     for d in decls:
         declared[d["source"]] = declared.get(d["source"], 0) + 1
-    judgments = judge(decls, policy, site_dims_read, accepted[0] if accepted else None)
+    judgments = judge(decls, policy, site_dims_read, accepted[0] if accepted else None, rule)
     notes = {**legacy["notes"], "site_declarations_left_out": excluded}
+    if rule:
+        here = state["sidecar"] == READ
+        if here:
+            judgments += not_running_rule(decls, policy, rule)
+        notes["accepted_sidecar_rule_not_checked_here"] = 0 if here else 1
     result = build_result(policy, sha, site_dims_read, {"state": state}, judgments, declared,
-                          before, after, notes, accepted, no_body)
+                          before, after, notes, accepted, no_body, rule)
 
     if not result["dimensions_checked"]:
         out.write("the policy declares no dimension besides nation: nothing to check but undeclared keys\n")
@@ -993,7 +1116,7 @@ def run_census(kube: ReadKube, policy, sha: str, site_dims_read: bool, out=None,
         out.write(f"summary\tno_body\t{t}\t{v['state']}\trows={dash(v['rows'])}\t"
                   f"no_body={dash(v['no_body'])}\tbody_under_store_id={dash(v['body_under_store_id'])}\n")
     out.write(f"summary\tno_body\tlabel_policy\t{no_body['label_policy']}\n")
-    open_gaps = [j for j in result["not_stated"] if j["verdict"] != NOT_CARRIED_ACCEPTED]
+    open_gaps = [j for j in result["not_stated"] if j["verdict"] not in (NOT_CARRIED_ACCEPTED, COVERED, RULE_ACCEPTED)]
     return result, (EXIT_SOME if open_gaps else EXIT_OK)
 
 
@@ -1187,7 +1310,8 @@ def main(argv: list[str] | None = None, run=subprocess.run) -> int:
         if args.context and args.context != ctx:
             raise Refusal(f"--context {args.context} is not the asserted context {ctx}")
         kube = ReadKube(ctx, args.namespace, args.pod, args.db, args.user, run=run)
-        result, code = run_census(kube, policy, sha, args.site_dims_read, accepted=accepted)
+        rule = load_sidecar_rule(args.accepted_list) if args.accepted_list else None
+        result, code = run_census(kube, policy, sha, args.site_dims_read, accepted=accepted, rule=rule)
         if accepted is not None:
             sys.stdout.write(f"summary\taccepted_list\tsha256={accepted[1]}\t"
                              f"tables={','.join(sorted(accepted[0]))}\n")
