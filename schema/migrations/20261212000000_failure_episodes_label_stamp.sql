@@ -51,12 +51,12 @@
 -- is added NOT VALID and validated in the same transaction: the table is one
 -- row per closed episode, the lock is already held, and a second transaction
 -- would leave a window with the old checks gone and the new ones unproven. So
--- the two VALIDATE statements carry squawk-ignore for
+-- the two VALIDATE statements carry a squawk ignore comment for
 -- constraint-missing-not-valid. lock_timeout 5 s fails the file cleanly if
 -- the table is held; statement_timeout 60 s bounds one validation (squawk:
 -- require-lock-timeout, require-statement-timeout).
 -- The two DROP CONSTRAINT statements are each written on one line, because
--- squawk-ignore covers only the line after it, and carry squawk-ignore for
+-- that comment covers only the line after it, and carry a squawk ignore for
 -- ban-drop-constraint: each check is dropped only to be added again, wider, in
 -- the same transaction, so no reader or writer ever sees the table without
 -- it. The pair check names label_key IS NOT NULL in its second arm because a
