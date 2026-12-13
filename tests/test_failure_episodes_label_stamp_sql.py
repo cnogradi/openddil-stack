@@ -121,6 +121,7 @@ def test_both_checks_are_replaced_and_validated_in_the_file():
         assert code.count('VALIDATE CONSTRAINT "%s"' % name) == 1, name
     assert code.count("NOT VALID") == 2
     assert _text().count("-- squawk-ignore constraint-missing-not-valid") == 2
+    assert _text().count("-- squawk-ignore ban-drop-constraint") == 2
 
 
 def test_schema_hcl_carries_the_widened_checks():
@@ -128,7 +129,7 @@ def test_schema_hcl_carries_the_widened_checks():
     assert "'^lk[12]:[0-9a-f]{64}$'" in body
     assert "'^refused:[a-z0-9_]+$'" in body
     assert "(label_key IS NULL) = (label IS NULL)" not in body
-    assert "label_key ~ '^refused:' AND label IS NULL" in body
+    assert "label_key IS NOT NULL AND ((label_key ~ '^refused:' AND label IS NULL)" in body
     assert "label_key ~ '^lk[12]:' AND label IS NOT NULL" in body
     assert "20261212000000" in body
 

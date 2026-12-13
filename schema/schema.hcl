@@ -2799,7 +2799,7 @@ table "failure_episodes" {
   }
 
   check "failure_episodes_label_pair" {
-    expr = "(label_key IS NULL AND label IS NULL) OR (label_key ~ '^refused:' AND label IS NULL) OR (label_key ~ '^lk[12]:' AND label IS NOT NULL)"
+    expr = "(label_key IS NULL AND label IS NULL) OR (label_key IS NOT NULL AND ((label_key ~ '^refused:' AND label IS NULL) OR (label_key ~ '^lk[12]:' AND label IS NOT NULL)))"
   }
 }
 

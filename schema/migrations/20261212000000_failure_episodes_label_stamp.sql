@@ -55,13 +55,20 @@
 -- constraint-missing-not-valid. lock_timeout 5 s fails the file cleanly if
 -- the table is held; statement_timeout 60 s bounds one validation (squawk:
 -- require-lock-timeout, require-statement-timeout).
+-- The two DROP CONSTRAINT statements carry squawk-ignore for
+-- ban-drop-constraint: each check is dropped only to be added again, wider, in
+-- the same transaction, so no reader or writer ever sees the table without
+-- it. The pair check names label_key IS NOT NULL in its second arm because a
+-- CHECK passes on NULL: without it a body with no key would be admitted.
 
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '60s';
 
+-- squawk-ignore ban-drop-constraint
 ALTER TABLE "public"."failure_episodes"
   DROP CONSTRAINT IF EXISTS "failure_episodes_label_key_form";
+-- squawk-ignore ban-drop-constraint
 ALTER TABLE "public"."failure_episodes"
   DROP CONSTRAINT IF EXISTS "failure_episodes_label_pair";
 
@@ -76,8 +83,9 @@ ALTER TABLE "public"."failure_episodes" VALIDATE CONSTRAINT "failure_episodes_la
 ALTER TABLE "public"."failure_episodes"
   ADD CONSTRAINT "failure_episodes_label_pair"
   CHECK (("label_key" IS NULL AND "label" IS NULL)
-         OR ("label_key" ~ '^refused:' AND "label" IS NULL)
-         OR ("label_key" ~ '^lk[12]:' AND "label" IS NOT NULL)) NOT VALID;
+         OR ("label_key" IS NOT NULL
+             AND (("label_key" ~ '^refused:' AND "label" IS NULL)
+                  OR ("label_key" ~ '^lk[12]:' AND "label" IS NOT NULL)))) NOT VALID;
 -- squawk-ignore constraint-missing-not-valid
 ALTER TABLE "public"."failure_episodes" VALIDATE CONSTRAINT "failure_episodes_label_pair";
 
