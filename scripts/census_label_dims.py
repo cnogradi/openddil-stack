@@ -76,8 +76,11 @@ file). Secrets are never read. The only writes are census.json and census.md
 under --out, at the end, by temp file and rename.
 
 ACCEPTED LIST (C-1, D1). --accepted-list FILE is the project owner's signed list, per
-table: {"accepted_nation_only": {"signed_by", "signed_at", "tables": [...]}}, and optionally
-a second section "accepted_region_unlabelled" of the same shape, whose tables may only be
+table: {"accepted_nation_only": {"signed_by", "signed_at", "tables": [...]},
+"policy_ids": [...]}. "policy_ids" is required: the policy ids the list was signed under, a
+non-empty array of unique urn:oid: strings. A list without it is a refusal
+(accepted_list_policy_ids_missing). The list may also have a second section
+"accepted_region_unlabelled" of the same shape, whose tables may only be
 region_fleet_summary, region_top_factors and region_wear_trends (a bad region section
 refuses the whole list). A third optional section "accepted_sidecar_rule" signs one
 named geofence rule: {"signed_by", "signed_at", "rule": {"name", "nation", "south",
@@ -87,9 +90,14 @@ asset_logistics_status, asset_fielding and parts_availability may be on it. It i
 loaded after the policy file and before the cluster guard; a list that is
 unreadable, malformed, unsigned, or names an unknown table or any other labelled
 table is a refusal, and the whole list is checked before any of it is used. The
-signer is checked and never printed or written; the sha256 and tables are printed
+signer is checked and never printed or written; the sha256, tables and policy ids are printed
 (summary accepted_list) and written to census.json and census.md. It excuses
-dims_not_carried only.
+dims_not_carried only. The census refuses (exit 3, accepted_list_policy_mismatch) when the
+policy file's id is not among the list's ids, before the cluster guard; and, after the store
+read and before anything is printed or written, when the set {policy file id, the store's
+no-body id if it has a label_policy row} differs from the list's set (a store without that
+row makes the set just the policy file's id). A new dimension means a new policy id, so a
+new signature; --gate refuses this way before the gate runs (exit 3, not 4).
 
 GATE (D2, design 5.6 and 6.7). --gate, with --accepted-list, --stamp-deployment
 NAME[/CONTAINER] and --pep-deployment NAME[/CONTAINER] (each repeatable), compares
@@ -112,7 +120,7 @@ print beside it, as always. Only policy ids, names and counts are printed.
 BEFORE ACTIVATION. Before activation at a tier: run the census with --gate,
 --accepted-list, --stamp-deployment and --pep-deployment. Compare the SHA-256 the
 census prints for the accepted list with the hash of the list the project owner
-signed. Activation at that tier waits until they are equal and the census exits 0.
+signed (the file includes its policy ids). Activation at that tier waits until they are equal and the census exits 0.
 
 NO-BODY COUNTS (C-3, design 6.7). Always, read only: label_policy present or absent,
 and for each labelled table (17 of migration 20261121000000 plus failure_episodes)
@@ -821,19 +829,31 @@ def _section_tables(body, bad: Refusal) -> list:
     return tables
 
 
-def _load_sections(path: str) -> tuple[frozenset, frozenset, str, dict | None]:
+POLICY_ID_RE = re.compile(r"urn:oid:[0-9]+(\.[0-9]+)*")
+
+
+def _load_sections(path: str) -> tuple[frozenset, frozenset, str, dict | None, frozenset]:
     try:
         raw = pathlib.Path(path).read_bytes()
         doc = json.loads(raw.decode("utf-8"))
     except (OSError, ValueError):
         raise Refusal("accepted_list_unreadable: the accepted list is missing or not JSON")
     bad = Refusal("accepted_list_malformed: expected only "
-                  '{"accepted_nation_only": {"signed_by", "signed_at", "tables"}} or that and '
+                  '{"accepted_nation_only": {"signed_by", "signed_at", "tables"}, '
+                  '"policy_ids": [...]} or that and '
                   '"accepted_region_unlabelled" of the same shape, or either with '
                   '"accepted_sidecar_rule": {"signed_by", "signed_at", "rule": {"name", "nation", '
                   '"south", "north", "west", "east", "edges"}}')
     if not isinstance(doc, dict) or "accepted_nation_only" not in doc or \
-            not set(doc) <= {"accepted_nation_only", "accepted_region_unlabelled", "accepted_sidecar_rule"}:
+            not set(doc) <= {"accepted_nation_only", "policy_ids", "accepted_region_unlabelled",
+                             "accepted_sidecar_rule"}:
+        raise bad
+    if "policy_ids" not in doc:
+        raise Refusal("accepted_list_policy_ids_missing: the list names no policy ids; "
+                      "it must be signed again with them")
+    ids = doc["policy_ids"]
+    if not (isinstance(ids, list) and ids and all(isinstance(i, str) and POLICY_ID_RE.fullmatch(i) for i in ids)
+            and len(set(ids)) == len(ids)):
         raise bad
     tables = _section_tables(doc["accepted_nation_only"], bad)
     region = _section_tables(doc["accepted_region_unlabelled"], bad) if "accepted_region_unlabelled" in doc else []
@@ -849,14 +869,14 @@ def _load_sections(path: str) -> tuple[frozenset, frozenset, str, dict | None]:
         if t not in REGION_TABLES:
             raise Refusal(f"accepted_list_forbidden_table: {clean(t, 64)} may not be on the region section "
                           f"(only {', '.join(REGION_TABLES)})")
-    return frozenset(tables), frozenset(region), hashlib.sha256(raw).hexdigest(), rule
+    return frozenset(tables), frozenset(region), hashlib.sha256(raw).hexdigest(), rule, frozenset(ids)
 
 
 def load_accepted_list(path: str) -> tuple[frozenset, str]:
     """(tables, file sha256) of the project owner's signed list (C-1). The signer
     is checked and never returned, printed or written. The optional region
     and sidecar rule sections are checked too, so a bad one refuses the whole list."""
-    tables, _, sha, _ = _load_sections(path)
+    tables, _, sha, _, _ = _load_sections(path)
     return tables, sha
 
 
@@ -864,6 +884,12 @@ def load_region_section(path: str) -> frozenset:
     """The region section's tables, empty when the file has none. Every check of
     load_accepted_list runs first. The signer is never returned."""
     return _load_sections(path)[1]
+
+
+def load_policy_ids(path: str) -> frozenset:
+    """The policy ids the list was signed under. Every check of load_accepted_list
+    runs first. The signer is never returned."""
+    return _load_sections(path)[4]
 
 
 def load_sidecar_rule(path: str) -> dict | None:
@@ -968,7 +994,7 @@ def line_of(j: dict) -> str:
 def build_result(policy, sha: str, site_dims_read: bool, store: dict, judgments: list[dict],
                  declared: dict, before: dict, after: dict, notes: dict,
                  accepted: tuple | None = None, no_body: dict | None = None,
-                 rule: dict | None = None) -> dict:
+                 rule: dict | None = None, policy_ids: frozenset | None = None) -> dict:
     sources = {}
     for s in SOURCES:
         st = store["state"][s]
@@ -995,6 +1021,7 @@ def build_result(policy, sha: str, site_dims_read: bool, store: dict, judgments:
                            **({"sidecar_rule": {"name": rule["name"], "edges": sorted(rule["edges"])}}
                               if rule else {})}),
         "no_body": no_body,
+        **({"accepted_list_policy_ids": sorted(policy_ids)} if accepted is not None and policy_ids else {}),
     }
 
 
@@ -1009,7 +1036,8 @@ def result_md(r: dict) -> str:
         lines.append(f"| {s} | {v['state']} | {v['declarations']} | {verdicts} |")
     al = r.get("accepted_list")
     lines += ["", "Accepted list (signed, C-1): " + (
-        f"file sha256 `{al['sha256']}`, tables {', '.join(al['tables'])}." if al else "none given.")]
+        f"file sha256 `{al['sha256']}`, tables {', '.join(al['tables'])}"
+        + (f", policy ids {', '.join(r['accepted_list_policy_ids'])}." if r.get("accepted_list_policy_ids") else ".") if al else "none given.")]
     lines += ["", "Row counts before and after: " + (
         "changed for " + ", ".join(r["row_counts"]["changed"]) if r["row_counts"]["changed"] else "unchanged"),
         "", "## Not stated", ""]
@@ -1071,8 +1099,10 @@ def write_files(out_dir: pathlib.Path, result: dict) -> None:
 # --------------------------------------------------------------------------
 
 def run_census(kube: ReadKube, policy, sha: str, site_dims_read: bool, out=None,
-               accepted: tuple | None = None, rule: dict | None = None) -> tuple[dict, int]:
-    """Read, judge and print. `rule` is the accepted list's signed sidecar rule."""
+               accepted: tuple | None = None, rule: dict | None = None,
+               policy_ids: frozenset | None = None) -> tuple[dict, int]:
+    """Read, judge and print. `rule` is the accepted list's signed sidecar rule;
+    `policy_ids` its signed policy ids (None: no list, no check)."""
     out = out or sys.stdout
     shape = read_shape(kube, site_dims_read)
     tables = ["asset_declaration"] + (["site_declaration"] if shape["site_table"] else [])
@@ -1083,6 +1113,11 @@ def run_census(kube: ReadKube, policy, sha: str, site_dims_read: bool, out=None,
     no_body = read_no_body(kube)
     legacy = read_legacy(kube)
     after = read_counts(kube, tables)
+    if policy_ids is not None:
+        here = {policy.policy_id} | ({no_body["label_policy_id"]} if no_body["label_policy_id"] else set())
+        if set(policy_ids) != here:
+            raise Refusal(f"accepted_list_policy_mismatch: list={','.join(sorted(policy_ids))} "
+                          f"here={','.join(sorted(here))}")
 
     state = {"asset_declaration": READ, "site_declaration": READ if shape["site_table"] else NO_TABLE}
     state.update({s: v[0] for s, v in legacy["state"].items()})
@@ -1099,7 +1134,7 @@ def run_census(kube: ReadKube, policy, sha: str, site_dims_read: bool, out=None,
             judgments += not_running_rule(decls, policy, rule)
         notes["accepted_sidecar_rule_not_checked_here"] = 0 if here else 1
     result = build_result(policy, sha, site_dims_read, {"state": state}, judgments, declared,
-                          before, after, notes, accepted, no_body, rule)
+                          before, after, notes, accepted, no_body, rule, policy_ids)
 
     if not result["dimensions_checked"]:
         out.write("the policy declares no dimension besides nation: nothing to check but undeclared keys\n")
@@ -1306,15 +1341,21 @@ def main(argv: list[str] | None = None, run=subprocess.run) -> int:
         except lpf.PolicyFileError as exc:
             raise Refusal(f"policy file: {exc}")
         accepted = load_accepted_list(args.accepted_list) if args.accepted_list else None
+        list_ids = load_policy_ids(args.accepted_list) if args.accepted_list else None
+        if list_ids is not None and policy.policy_id not in list_ids:
+            raise Refusal("accepted_list_policy_mismatch: the policy file's id is not one the "
+                          "list was signed under")
         ctx = run_guard(pathlib.Path(args.helm_dir), run=run)
         if args.context and args.context != ctx:
             raise Refusal(f"--context {args.context} is not the asserted context {ctx}")
         kube = ReadKube(ctx, args.namespace, args.pod, args.db, args.user, run=run)
         rule = load_sidecar_rule(args.accepted_list) if args.accepted_list else None
-        result, code = run_census(kube, policy, sha, args.site_dims_read, accepted=accepted, rule=rule)
+        result, code = run_census(kube, policy, sha, args.site_dims_read, accepted=accepted, rule=rule,
+                                  policy_ids=list_ids)
         if accepted is not None:
             sys.stdout.write(f"summary\taccepted_list\tsha256={accepted[1]}\t"
-                             f"tables={','.join(sorted(accepted[0]))}\n")
+                             f"tables={','.join(sorted(accepted[0]))}\t"
+                             f"policy_ids={','.join(sorted(list_ids))}\n")
         gate = None
         if args.gate:
             # The region check runs first, so the no-body result stays the last gate line.
