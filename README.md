@@ -77,7 +77,6 @@ helm upgrade openddil ./helm/openddil-node -n openddil-namespace --install
 | PostgreSQL | `localhost:5432` | Central database |
 | ElectricSQL Shape API | `http://localhost:3000` | Read-path sync for Edge |
 | Redpanda (Kafka API) | `localhost:9092` | Event ingestion |
-| Redpanda Console | `http://localhost:8180` | Redpanda web UI |
 | Restate Ingress | `http://localhost:8080` | Durable invocations |
 | Restate Admin | `http://localhost:9070` | Register deployments |
 
