@@ -841,12 +841,16 @@ SIGNER = "signer-qx-test"
 LOGISTICS_TABLES = ["asset_logistics_status", "asset_fielding"]
 
 
-def _accepted(tmp_path: Path, tables=None, name="accepted.json", **over) -> Path:
+POL_ID = "urn:oid:1.3.6.1.4.1.32473.2"   # the policy file the tests use
+
+
+def _accepted(tmp_path: Path, tables=None, name="accepted.json", policy_ids=None, **over) -> Path:
     body = {"signed_by": SIGNER, "signed_at": "2026-12-03",
             "tables": LOGISTICS_TABLES if tables is None else tables}
     body.update(over)
     p = tmp_path / name
-    p.write_text(json.dumps({"accepted_nation_only": body}), encoding="utf-8")
+    p.write_text(json.dumps({"accepted_nation_only": body,
+                             "policy_ids": [POL_ID] if policy_ids is None else policy_ids}), encoding="utf-8")
     return p
 
 
@@ -885,7 +889,7 @@ def test_each_accepted_list_refusal_is_exit_3_with_its_reason_and_writes_nothing
         lst.write_text("{nope", encoding="utf-8")
     elif make != "missing":
         body = {"signed_by": SIGNER, "signed_at": "2026-12-03", "tables": ["asset_fielding"]}
-        doc = {"accepted_nation_only": body}
+        doc = {"accepted_nation_only": body, "policy_ids": [POL_ID]}
         if make == "extra_key":
             body["note"] = "x"
         elif make == "wrong_type":
@@ -1086,7 +1090,8 @@ def test_d1_exactly_the_three_pass_and_the_sha256_line_is_printed(tmp_path, pol,
                           "--accepted-list", str(lst), capsys=capsys)
     assert code == 0
     sha = hashlib.sha256(lst.read_bytes()).hexdigest()
-    assert f"summary\taccepted_list\tsha256={sha}\ttables=asset_fielding,asset_logistics_status,parts_availability\n" in so
+    assert (f"summary\taccepted_list\tsha256={sha}\ttables=asset_fielding,asset_logistics_status,parts_availability\t"
+            f"policy_ids={POL_ID}\n") in so
     assert result_json(out)["accepted_list"]["sha256"] == sha
 
 
@@ -1221,7 +1226,9 @@ def test_gate_the_pep_id_differs_is_exit_4(tmp_path, pol, capsys):
 
 def test_gate_a_store_with_no_label_policy_row_is_exit_4_and_prints_absent(tmp_path, pol, capsys):
     fake = GateFake(rows=GOOD_ROWS, nb_policy=None)
-    _, (code, out, so, err) = _gate(tmp_path, pol, capsys, fake)
+    flags = ["--gate", "--accepted-list", str(_accepted(tmp_path, policy_ids=[POL_ID])),
+             "--stamp-deployment", "stamp", "--pep-deployment", "pep"]
+    _, (code, out, so, err) = _gate(tmp_path, pol, capsys, fake, flags=flags)
     assert code == 4 and "store=absent" in err
     assert ["gate", "no_body_id", "store", "absent"] in _gate_lines(so)
     assert result_json(out)["gate"]["store"] is None
@@ -1375,9 +1382,9 @@ def test_gate_docstring_has_the_run_list_and_the_exit_code():
 R1, R2, R3 = cd.REGION_TABLES
 
 
-def _region_list(tmp_path, region=None, name="region.json", **over):
+def _region_list(tmp_path, region=None, name="region.json", ids=None, **over):
     nation = {"signed_by": SIGNER, "signed_at": "2026-12-03", "tables": LOGISTICS_TABLES}
-    doc = {"accepted_nation_only": nation}
+    doc = {"accepted_nation_only": nation, "policy_ids": ids or [POL_ID, STORE_ID]}
     if region is not None:
         body = {"signed_by": SIGNER, "signed_at": "2026-12-04", "tables": list(region)}
         body.update(over)
@@ -1452,7 +1459,10 @@ def test_k_the_sha256_changes_when_only_the_region_section_changes(tmp_path):
 
 def test_k_a_nation_only_policy_reads_no_region_table_and_exits_with_the_census(tmp_path, pol_nation_only, capsys):
     fake = GateFake(rows=[asset("A1")], nb_policy=STORE_ID)
-    code, out, so, err = go(tmp_path, pol_nation_only, fake, *_rflags(_region_list(tmp_path)), capsys=capsys)
+    nation_id = cd.lpf.load_policy_file(str(pol_nation_only))[0].policy_id
+    assert nation_id == STORE_ID  # the same id on both sides: the list has one
+    lst = _region_list(tmp_path, ids=[nation_id])
+    code, out, so, err = go(tmp_path, pol_nation_only, fake, *_rflags(lst), capsys=capsys)
     assert code == 0 and err == "" and fake.region_sql == []
     assert not any("rg_col" in " ".join(c) for c in fake.calls)
     assert ["gate", "region", "skipped", "nation_only_policy"] in _gate_lines(so)
@@ -1806,7 +1816,7 @@ def _box_list(tmp_path: Path, edges=None, rule_over=None, body_over=None, name="
     p = tmp_path / name
     p.write_text(json.dumps({"accepted_nation_only": {"signed_by": SIGNER, "signed_at": "2026-12-03",
                                                       "tables": LOGISTICS_TABLES},
-                             "accepted_sidecar_rule": body}), encoding="utf-8", newline="\n")
+                             "policy_ids": [POL_ID], "accepted_sidecar_rule": body}), encoding="utf-8", newline="\n")
     return p
 
 
@@ -1945,3 +1955,120 @@ def test_an_unsigned_sidecar_rule_is_unsigned_not_malformed(tmp_path):
     with pytest.raises(cd.Refusal) as e:
         cd.load_sidecar_rule(str(_box_list(tmp_path, body_over={"signed_by": "  "})))
     assert e.value.reason.startswith("accepted_list_unsigned")
+
+
+# --- SPEC L: the signed list names the policy ids it was signed under ---------------------
+
+PID_TABLES = {"asset_fielding": {"label": True, "rows": 4, "no_body": 2, "body": 1}}
+
+
+def _ids_list(tmp_path, ids="default", name="ids.json", drop=False):
+    p = _accepted(tmp_path, name=name, policy_ids=[POL_ID] if ids == "default" else ids)
+    if drop:
+        doc = json.loads(p.read_text(encoding="utf-8"))
+        del doc["policy_ids"]
+        p.write_text(json.dumps(doc), encoding="utf-8")
+    return p
+
+
+def test_l_a_list_without_policy_ids_is_refused_before_the_guard_and_writes_nothing(tmp_path, pol, capsys):
+    fake = Fake([asset("A1")])
+    code, out, so, err = go(tmp_path, pol, fake, "--accepted-list", str(_ids_list(tmp_path, drop=True)),
+                            capsys=capsys)
+    assert code == 3 and "accepted_list_policy_ids_missing" in err and "signed again" in err
+    assert not out.exists() and fake.calls == [] and SIGNER not in so + err
+
+
+@pytest.mark.parametrize("ids", [POL_ID, [], [1], ["2.25.1"], ["urn:oid:"], ["urn:oid:1..2"],
+                                 [POL_ID, POL_ID], {"a": POL_ID}])
+def test_l_each_malformed_policy_ids_shape_is_malformed(tmp_path, pol, capsys, ids):
+    fake = Fake([asset("A1")])
+    code, out, so, err = go(tmp_path, pol, fake, "--accepted-list", str(_ids_list(tmp_path, ids)),
+                            capsys=capsys)
+    assert code == 3 and "accepted_list_malformed" in err and '"policy_ids": [...]' in err
+    assert not out.exists() and fake.calls == []
+
+
+def test_l_load_policy_ids_returns_the_set_and_keeps_load_accepted_list_a_pair(tmp_path):
+    lst = _ids_list(tmp_path, [POL_ID, STORE_ID])
+    assert cd.load_policy_ids(str(lst)) == frozenset({POL_ID, STORE_ID})
+    assert len(cd.load_accepted_list(str(lst))) == 2
+    with pytest.raises(cd.Refusal):
+        cd.load_policy_ids(str(_ids_list(tmp_path, drop=True, name="n.json")))
+
+
+def test_l_the_policy_file_id_not_in_the_list_is_refused_before_the_guard(tmp_path, pol, capsys):
+    fake = Fake([asset("A1")])
+    code, out, so, err = go(tmp_path, pol, fake, "--accepted-list", str(_ids_list(tmp_path, [OTHER_ID])),
+                            capsys=capsys)
+    assert code == 3 and "accepted_list_policy_mismatch: the policy file's id is not one" in err
+    assert not out.exists() and fake.calls == [] and so == ""
+
+
+def test_l_list_equal_to_policy_and_store_ids_passes_and_prints_and_records_them(tmp_path, pol, capsys):
+    lst = _ids_list(tmp_path, [STORE_ID, POL_ID])
+    fake = Fake([asset("A1", {"data_rights_holder": []})], nb_tables=PID_TABLES, nb_policy=STORE_ID)
+    code, out, so, err = go(tmp_path, pol, fake, "--accepted-list", str(lst), capsys=capsys)
+    assert code == 0 and err == ""
+    sha = cd.load_accepted_list(str(lst))[1]
+    assert f"summary\taccepted_list\tsha256={sha}\ttables=asset_fielding,asset_logistics_status\t" \
+           f"policy_ids={STORE_ID},{POL_ID}\n" in so
+    r = result_json(out)
+    assert r["accepted_list_policy_ids"] == [STORE_ID, POL_ID]
+    assert f"policy ids {STORE_ID}, {POL_ID}" in (out / "census.md").read_text(encoding="utf-8")
+
+
+def test_l_without_a_list_there_is_no_policy_ids_key(tmp_path, pol, capsys):
+    _, out, _, _ = go(tmp_path, pol, Fake(GOOD_ROWS), capsys=capsys)
+    assert "accepted_list_policy_ids" not in result_json(out)
+
+
+@pytest.mark.parametrize("ids,store", [
+    ([POL_ID, STORE_ID, OTHER_ID], STORE_ID),   # an extra id on the list
+    ([POL_ID, OTHER_ID], STORE_ID),             # the store's id differs from the list's second id
+    ([POL_ID], STORE_ID),                       # the store has an id the list lacks
+])
+def test_l_a_set_that_differs_is_refused_with_both_sets_and_nothing_written(tmp_path, pol, capsys, ids, store):
+    fake = Fake([asset("A1")], nb_tables=PID_TABLES, nb_policy=store)
+    code, out, so, err = go(tmp_path, pol, fake, "--accepted-list", str(_ids_list(tmp_path, ids)),
+                            capsys=capsys)
+    here = ",".join(sorted({POL_ID, store}))
+    assert code == 3 and f"accepted_list_policy_mismatch: list={','.join(sorted(ids))} here={here}" in err
+    assert not out.exists() and so == ""
+    assert SIGNER not in so + err
+
+
+def test_l_a_store_with_no_label_policy_row_makes_the_set_the_policy_id_only(tmp_path, pol, capsys):
+    fake = Fake([asset("A1", {"data_rights_holder": []})])
+    code, _, _, err = go(tmp_path, pol, fake, "--accepted-list", str(_ids_list(tmp_path, [POL_ID])),
+                         capsys=capsys)
+    assert code == 0 and err == ""
+    fake = Fake([asset("A1")])
+    (tmp_path / "b").mkdir()
+    code, out, so, err = go(tmp_path / "b", pol, fake, "--accepted-list",
+                            str(_ids_list(tmp_path, [POL_ID, OTHER_ID], name="two.json")), capsys=capsys)
+    assert code == 3 and f"list={POL_ID},{OTHER_ID} here={POL_ID}" in err
+    assert not out.exists() and so == ""
+
+
+def test_l_with_the_gate_a_mismatching_list_is_exit_3_and_the_gate_never_runs(tmp_path, pol, capsys):
+    lst = _ids_list(tmp_path, [POL_ID, OTHER_ID])
+    flags = ["--gate", "--accepted-list", str(lst), "--stamp-deployment", "stamp", "--pep-deployment", "pep"]
+    fake, (code, out, so, err) = _gate(tmp_path, pol, capsys, flags=flags)
+    assert code == 3 and "accepted_list_policy_mismatch" in err and "no_body_id_mismatch" not in err
+    assert not out.exists() and so == ""
+    assert not any(c[:2] == ["kubectl", "exec"] and "cat" in c for c in fake.calls)  # no pod file read
+    assert not any("rg_col" in " ".join(c) for c in fake.calls)  # the region read of the gate never ran
+
+
+def test_l_the_printed_sha256_changes_when_only_policy_ids_changes(tmp_path, pol, capsys):
+    shas = []
+    for n, ids in enumerate(([POL_ID], [POL_ID, STORE_ID])):
+        d = tmp_path / str(n)
+        d.mkdir()
+        fake = Fake([asset("A1", {"data_rights_holder": []})], nb_tables=PID_TABLES,
+                    nb_policy=STORE_ID if STORE_ID in ids else None)
+        lst = _ids_list(d, ids)
+        _, _, so, _ = go(d, pol, fake, "--accepted-list", str(lst), capsys=capsys)
+        shas.append(re.search(r"summary\taccepted_list\tsha256=([0-9a-f]{64})", so).group(1))
+    assert shas[0] != shas[1]

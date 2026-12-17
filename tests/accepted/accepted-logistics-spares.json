@@ -2,6 +2,14 @@
   "accepted_nation_only": {
     "signed_by": "test-fixture-signer",
     "signed_at": "2026-12-03",
-    "tables": ["asset_fielding", "asset_logistics_status", "parts_availability"]
-  }
+    "tables": [
+      "asset_fielding",
+      "asset_logistics_status",
+      "parts_availability"
+    ]
+  },
+  "policy_ids": [
+    "urn:oid:1.3.6.1.4.1.32473.1",
+    "urn:oid:1.3.6.1.4.1.32473.2"
+  ]
 }
