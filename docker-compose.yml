@@ -68,7 +68,7 @@ services:
   # Redpanda — Kafka-Compatible Message Bus
   # ---------------------------------------------------------------------------
   redpanda:
-    image: redpanda-data/redpanda:latest
+    image: docker.redpanda.com/redpandadata/redpanda:v26.1.7
     container_name: openddil-redpanda
     command:
       - redpanda
@@ -108,28 +108,6 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
-    restart: unless-stopped
-
-  # ---------------------------------------------------------------------------
-  # Redpanda Console — Web UI for Redpanda
-  # ---------------------------------------------------------------------------
-  redpanda-console:
-    image: redpanda-data/console:latest
-    container_name: openddil-redpanda-console
-    environment:
-      CONFIG_FILEPATH: ""
-      KAFKA_BROKERS: "redpanda:29092"
-      KAFKA_SCHEMAREGISTRY_ENABLED: "true"
-      KAFKA_SCHEMAREGISTRY_URLS: "http://redpanda:8081"
-      REDPANDA_ADMINAPI_ENABLED: "true"
-      REDPANDA_ADMINAPI_URLS: "http://redpanda:9644"
-    ports:
-      - "8180:8080"
-    networks:
-      - openddil-net
-    depends_on:
-      redpanda:
-        condition: service_healthy
     restart: unless-stopped
 
   # ---------------------------------------------------------------------------
