@@ -104,7 +104,8 @@ asset_declaration row. U(store) is the ids in asset_registry, telemetry_latest_s
 asset_cm_state, each read in its own read-only transaction; a table that is missing or
 cannot be read is a refusal naming it (exit 3), never "no assets". Each id in U and not in
 asset_declaration is a finding {asset_id, verdict asset_undeclared, seen_in (registry,
-telemetry, cm), registry_edge}; only ids, table names and the registry's edge id are printed
+telemetry, cm), registry_edge, observed_edge}; only ids, table names and the registry's edge ids
+(assigned and observed) are printed
 and written (output table undeclared_assets, with counts by seen_in). A releasability file
 row is not a declaration here. A finding is an open gap (exit 1) unless the optional fourth
 section "accepted_undeclared_assets": {"signed_by", "signed_at", "assets": [{"asset_id",
@@ -416,31 +417,33 @@ def read_shape(kube: ReadKube, site_dims_read: bool) -> dict:
 
 def universe_sql(table: str) -> str:
     """One SELECT for the distinct asset ids of one universe table. Columns: tag, id,
-    registry edge id (registry only). Table names come from UNIVERSE_TABLES only."""
+    registry edge id, registry observed edge id (registry only). Table names come from UNIVERSE_TABLES only."""
     if table not in dict(UNIVERSE_TABLES):
         raise ValueError(table)
-    edge = "coalesce(edge_id::text, '')" if table == "asset_registry" else "''"
-    return (f"(SELECT 'uni', asset_id::text, {edge} FROM {table} ORDER BY asset_id) "
-            "UNION ALL SELECT 'end', '', ''")
+    edge, observed = (("coalesce(edge_id::text, '')", "coalesce(observed_edge_id::text, '')")
+                      if table == "asset_registry" else ("''", "''"))
+    return (f"(SELECT 'uni', asset_id::text, {edge}, {observed} FROM {table} ORDER BY asset_id) "
+            "UNION ALL SELECT 'end', '', '', ''")
 
 
 def read_universe(kube: ReadKube) -> dict:
-    """{asset_id: {"seen_in": [...], "registry_edge": str}} over the three tables.
+    """{asset_id: {"seen_in": [...], "registry_edge": str, "observed_edge": str}} over the three tables.
     A table that is missing or unreadable is a refusal that names it."""
     seen: dict[str, dict] = {}
     for table, name in UNIVERSE_TABLES:
         try:
-            rows = store_read(kube, universe_sql(table), 3, table)
+            rows = store_read(kube, universe_sql(table), 4, table)
         except Refusal as r:
             raise Refusal(f"{table}: missing or unreadable ({clean(r.reason, 200)})")
-        for tag, aid, edge in rows:
+        for tag, aid, edge, observed in rows:
             if tag != "uni" or not aid:
                 raise Refusal(f"{table}: unexpected result")
-            e = seen.setdefault(aid, {"seen_in": [], "registry_edge": ""})
+            e = seen.setdefault(aid, {"seen_in": [], "registry_edge": "", "observed_edge": ""})
             if name not in e["seen_in"]:
                 e["seen_in"].append(name)
             if name == "registry":
                 e["registry_edge"] = edge
+                e["observed_edge"] = observed
     return seen
 
 
@@ -451,7 +454,8 @@ def judge_undeclared(universe: dict, declared_ids: set, excepted: frozenset) -> 
         u = universe[aid]
         findings.append({"asset_id": aid, "verdict": UNDECLARED_ACCEPTED if aid in excepted else ASSET_UNDECLARED,
                          "seen_in": [n for _t, n in UNIVERSE_TABLES if n in u["seen_in"]],
-                         "registry_edge": u["registry_edge"]})
+                         "registry_edge": u["registry_edge"],
+                         "observed_edge": u["observed_edge"]})
     unused = [{"asset_id": a, "why": "declared" if a in declared_ids else "unknown_here"}
               for a in sorted(excepted) if a in declared_ids or a not in universe]
     return {"findings": findings, "exception_unused": unused,
@@ -1159,10 +1163,11 @@ def result_md(r: dict) -> str:
         lines += ["", "## Undeclared assets", "",
                   "Seen in: " + ", ".join(f"{n} {c}" for n, c in ua["counts_by_seen_in"].items()) + ".", ""]
         if ua["findings"]:
-            lines += ["| asset_id | verdict | seen_in | registry_edge |", "|---|---|---|---|"]
+            lines += ["| asset_id | verdict | seen_in | registry_edge | observed_edge |", "|---|---|---|---|---|"]
             lines += ["| " + " | ".join([clean(f["asset_id"], 64).replace("|", "/"), f["verdict"],
                                          ",".join(f["seen_in"]),
-                                         clean(f["registry_edge"], 64).replace("|", "/")]) + " |"
+                                         clean(f["registry_edge"], 64).replace("|", "/"),
+                                         clean(f["observed_edge"], 64).replace("|", "/")]) + " |"
                       for f in ua["findings"]]
         else:
             lines.append("None.")
@@ -1269,7 +1274,8 @@ def run_census(kube: ReadKube, policy, sha: str, site_dims_read: bool, out=None,
         out.write(line_of(j) + "\n")
     for f in ua["findings"]:
         out.write("\t".join(["undeclared_asset", clean(f["asset_id"], 64), f["verdict"],
-                             ",".join(f["seen_in"]), clean(f["registry_edge"], 64)]) + "\n")
+                             ",".join(f["seen_in"]), clean(f["registry_edge"], 64),
+                             clean(f["observed_edge"], 64)]) + "\n")
     for x in ua["exception_unused"]:
         out.write(f"undeclared_asset\t{clean(x['asset_id'], 64)}\t{EXCEPTION_UNUSED}\t{x['why']}\t-\n")
     out.write("summary\tundeclared_assets\t" + "\t".join(

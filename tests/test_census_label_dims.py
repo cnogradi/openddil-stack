@@ -133,11 +133,11 @@ class Fake:
         self.nb_policy = nb_policy
         self.nb_policy_table = (nb_policy is not None) if nb_policy_table is None else nb_policy_table
         self.nb_sql: list[str] = []
-        # the asset universe: registry is [(asset_id, edge_id)]; telemetry and cm are [asset_id];
+        # the asset universe: registry is [(asset_id, edge_id) or (asset_id, edge_id, observed_edge_id)]; telemetry and cm are [asset_id];
         # no_universe_table names a table that is missing (the read fails, as psql would)
-        self.universe = {"asset_registry": [(a, e) for a, e in registry],
-                         "telemetry_latest_state": [(a, "") for a in telemetry],
-                         "asset_cm_state": [(a, "") for a in cm]}
+        self.universe = {"asset_registry": [(r[0], r[1], r[2] if len(r) > 2 else "") for r in registry],
+                         "telemetry_latest_state": [(a, "", "") for a in telemetry],
+                         "asset_cm_state": [(a, "", "") for a in cm]}
         self.no_universe_table = no_universe_table
         self.universe_sql: list[str] = []
         # region_cols: {table: [columns]}; default, every region table has label_key and label
@@ -207,8 +207,8 @@ class Fake:
             table = re.search(r"FROM (\w+)", sql).group(1)
             if table == self.no_universe_table:
                 return _cp("", 1, f'ERROR: relation "{table}" does not exist')
-            lines = [f"uni\t{a}\t{e}" for a, e in self.universe[table]]
-            return _cp("\n".join(lines + ["end\t\t"]) + "\n")
+            lines = [f"uni\t{a}\t{e}\t{o}" for a, e, o in self.universe[table]]
+            return _cp("\n".join(lines + ["end\t\t\t"]) + "\n")
         if "'nb_tbl'" in sql or "'nb_cnt'" in sql or "'nb_pol'" in sql:
             self.nb_sql.append(sql)
             return self._nb(sql)
@@ -2123,15 +2123,36 @@ def test_u_four_findings_with_seen_in_for_registry_telemetry_cm_and_all_three(tm
     f = _ua(out)
     assert set(f) == {"R1", "T1", "C1", "ALL"}
     assert f["R1"] == {"asset_id": "R1", "verdict": "asset_undeclared", "seen_in": ["registry"],
-                       "registry_edge": "edge-1"}
+                       "registry_edge": "edge-1", "observed_edge": ""}
     assert f["T1"]["seen_in"] == ["telemetry"] and f["T1"]["registry_edge"] == ""
     assert f["C1"]["seen_in"] == ["cm"]
     assert f["ALL"]["seen_in"] == ["registry", "telemetry", "cm"] and f["ALL"]["registry_edge"] == "edge-2"
     r = result_json(out)["undeclared_assets"]
     assert r["counts_by_seen_in"] == {"registry": 2, "telemetry": 2, "cm": 2}
-    assert "undeclared_asset\tR1\tasset_undeclared\tregistry\tedge-1\n" in so
-    assert "undeclared_asset\tALL\tasset_undeclared\tregistry,telemetry,cm\tedge-2\n" in so
+    assert "undeclared_asset\tR1\tasset_undeclared\tregistry\tedge-1\t-\n" in so
+    assert "undeclared_asset\tALL\tasset_undeclared\tregistry,telemetry,cm\tedge-2\t-\n" in so
     assert "## Undeclared assets" in (out / "census.md").read_text(encoding="utf-8")
+
+
+def test_u_an_undeclared_asset_shows_its_assigned_and_observed_edge_in_every_form(tmp_path, pol, capsys):
+    fake = Fake([asset("D1", FULL)], registry=[("R1", "edge-unspecified", "edge-01")])
+    code, out, so, _ = go(tmp_path, pol, fake, capsys=capsys)
+    assert code == 1
+    f = _ua(out)["R1"]
+    assert f["registry_edge"] == "edge-unspecified" and f["observed_edge"] == "edge-01"
+    assert "undeclared_asset\tR1\tasset_undeclared\tregistry\tedge-unspecified\tedge-01\n" in so
+    md = (out / "census.md").read_text(encoding="utf-8")
+    assert "| asset_id | verdict | seen_in | registry_edge | observed_edge |" in md
+    assert "| R1 | asset_undeclared | registry | edge-unspecified | edge-01 |" in md
+
+
+def test_u_an_asset_seen_only_in_telemetry_has_both_edges_empty(tmp_path, pol, capsys):
+    fake = Fake([asset("D1", FULL)], telemetry=["T1"])
+    code, out, so, _ = go(tmp_path, pol, fake, capsys=capsys)
+    f = _ua(out)["T1"]
+    assert f["registry_edge"] == "" and f["observed_edge"] == ""
+    assert "undeclared_asset\tT1\tasset_undeclared\ttelemetry\t-\t-\n" in so
+    assert "| T1 | asset_undeclared | telemetry | - | - |" in (out / "census.md").read_text(encoding="utf-8")
 
 
 def test_u_no_universe_gives_no_findings_and_the_key_is_present(tmp_path, pol, capsys):
@@ -2168,7 +2189,7 @@ def test_u_an_excepted_id_is_undeclared_accepted_and_exits_0_with_nothing_else_o
     code, out, so, err = go(tmp_path, pol, fake, "--accepted-list", str(_exc_list(tmp_path)), capsys=capsys)
     assert code == 0 and err == ""
     assert _ua(out)["dis:2:1:1003"]["verdict"] == "undeclared_accepted"
-    assert "undeclared_asset\tdis:2:1:1003\tundeclared_accepted\tregistry\te1\n" in so
+    assert "undeclared_asset\tdis:2:1:1003\tundeclared_accepted\tregistry\te1\t-\n" in so
     assert "a test reason" not in so + (out / "census.json").read_text(encoding="utf-8")
     assert SIGNER not in so + (out / "census.json").read_text(encoding="utf-8")
 
@@ -2263,7 +2284,7 @@ def test_u_a_missing_universe_table_is_exit_3_naming_it_and_writes_nothing(tmp_p
 def test_u_a_universe_result_with_no_end_row_is_exit_3(tmp_path, pol, capsys):
     class NoEnd(Fake):
         def _psql(self, sql):
-            return _cp("uni\tA\t\n") if "'uni'" in sql else super()._psql(sql)
+            return _cp("uni\tA\t\t\n") if "'uni'" in sql else super()._psql(sql)
     _refused(tmp_path, pol, NoEnd([asset("A1", FULL)]), capsys, needle="did not end as expected")
 
 
